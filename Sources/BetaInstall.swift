@@ -103,7 +103,7 @@ enum BetaInstall {
 
     static func registerLogin(_ paths: ProductPaths) throws {
         try AppInstallation.rejectLink(paths.app)
-        let url = try AppInstallation.agent(paths.home, systemApplications: paths.systemApplications)
+        let url = try AppInstallation.agent(paths.home, app: paths.app)
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
         let spec: [String: Any] = ["Label": label, "ProgramArguments": [paths.executable.path, "--login"],
                                   "RunAtLoad": true, "LimitLoadToSessionType": "Aqua", "Umask": 0o077]

@@ -5,10 +5,10 @@ struct ProductPaths {
     let home: URL
     let systemApplications: URL
     private let application: URL
-    init(root: String? = nil, systemApplications: URL = AppInstallation.systemApplications) {
+    init(root: String? = nil, systemApplications: URL = AppInstallation.systemApplications, installedApplication: URL? = nil) {
         home = root.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.homeDirectoryForCurrentUser
         self.systemApplications = systemApplications
-        application = AppInstallation.destination(home: home, systemApplications: systemApplications)
+        application = installedApplication ?? AppInstallation.destination(home: home, systemApplications: systemApplications)
     }
     var label: String { AppInstallation.identifier }
     var data: URL { home.appendingPathComponent("Library/Application Support/Corporate VPN Router", isDirectory: true) }

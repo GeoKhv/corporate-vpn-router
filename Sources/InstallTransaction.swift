@@ -96,25 +96,25 @@ enum AppInstallation {
         lhs.resolvingSymlinksInPath().standardizedFileURL.path == rhs.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    static func destination(home: URL, systemApplications: URL = systemApplications) -> URL {
-        let userApp = home.appendingPathComponent("Applications/" + appName)
-        let sharedApp = systemApplications.appendingPathComponent(appName)
-        // Respect the location the user already chose. A system-wide app is
-        // itself an installed copy, not evidence of a second installation.
-        if fm.fileExists(atPath: userApp.path) { return userApp }
-        if fm.fileExists(atPath: sharedApp.path) { return sharedApp }
-        return userApp
+    static func locations(home: URL, systemApplications: URL) -> [URL] {
+        [home.appendingPathComponent("Applications/" + appName), systemApplications.appendingPathComponent(appName)]
     }
 
-    static func isOwnMenuAgent(_ value: [String: Any], home: URL) -> Bool {
+    static func destination(home: URL, systemApplications: URL = systemApplications) -> URL {
+        let locations = locations(home: home, systemApplications: systemApplications)
+        // Respect the location the user already chose. A system-wide app is
+        // itself an installed copy, not evidence of a second installation.
+        return locations.first { fm.fileExists(atPath: $0.path) } ?? locations[0]
+    }
+
+    static func isOwnMenuAgent(_ value: [String: Any], home: URL, systemApplications: URL = systemApplications) -> Bool {
         guard value["Label"] as? String == label, value["Program"] == nil,
               let args = value["ProgramArguments"] as? [String], args.count == 2, args[1] == "--login",
               args[0].hasSuffix("/" + appName + "/Contents/MacOS/CorporateVPNRouter") else { return false }
-        return args[0].hasPrefix(home.path + "/") || args[0].hasPrefix("/Applications/") || args[0].hasPrefix("/Volumes/") || args[0].contains("/AppTranslocation/")
+        return args[0].hasPrefix(home.path + "/") || args[0].hasPrefix(systemApplications.path + "/") || args[0].hasPrefix("/Volumes/") || args[0].contains("/AppTranslocation/")
     }
 
-    static func agent(_ home: URL, systemApplications: URL = systemApplications, allowRelocation: Bool = false) throws -> URL {
-        let app = destination(home: home, systemApplications: systemApplications)
+    static func agent(_ home: URL, app: URL, systemApplications: URL = systemApplications, allowRelocation: Bool = false) throws -> URL {
         let executable = app.appendingPathComponent("Contents/MacOS/CorporateVPNRouter").path
         let agent = home.appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
         try rejectLink(agent)
@@ -124,7 +124,7 @@ enum AppInstallation {
                 let value = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any]
                 let args = value?["ProgramArguments"] as? [String]
                 guard value?["Label"] as? String == expectedLabel,
-                      exact ? (args == [executable, "--login"] || (allowRelocation && value.map { isOwnMenuAgent($0, home: home) } == true)) : args?.first == executable else {
+                      exact ? (args == [executable, "--login"] || (allowRelocation && value.map { isOwnMenuAgent($0, home: home, systemApplications: systemApplications) } == true)) : args?.first == executable else {
                     throw InstallationError(step: "Автозапуск содержит другой путь или команду", detail: "\(url.path)\nОжидается \(executable). Существующий файл сохранён. Проверьте его в Finder; не удаляйте настройки Router.")
                 }
             }
@@ -134,12 +134,12 @@ enum AppInstallation {
 
     // Preserve whether login was enabled. Only repair a recognised existing
     // Router menu entry; never create/load a launchd job as part of relocation.
-    static func relocateLogin(home: URL, systemApplications: URL = systemApplications) throws {
-        let url = try agent(home, systemApplications: systemApplications, allowRelocation: true)
+    static func relocateLogin(home: URL, app: URL, systemApplications: URL = systemApplications) throws {
+        let url = try agent(home, app: app, systemApplications: systemApplications, allowRelocation: true)
         guard fm.fileExists(atPath: url.path) else { return }
         let bytes = try Data(contentsOf: url)
         var value = try PropertyListSerialization.propertyList(from: bytes, format: nil) as! [String: Any]
-        let args = [destination(home: home, systemApplications: systemApplications).appendingPathComponent("Contents/MacOS/CorporateVPNRouter").path, "--login"]
+        let args = [app.appendingPathComponent("Contents/MacOS/CorporateVPNRouter").path, "--login"]
         guard value["ProgramArguments"] as? [String] != args else { return }
         let data = home.appendingPathComponent("Library/Application Support/Corporate VPN Router")
         try rejectLink(data); try fm.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -163,9 +163,10 @@ enum AppInstallation {
         return fd
     }
 
-    static func install(source: URL, home suppliedHome: URL, requirement: String? = nil, systemApplications: URL = systemApplications, validatePlaced: ((URL) throws -> Void)? = nil) throws -> URL {
+    static func install(source: URL, home suppliedHome: URL, requirement: String? = nil, systemApplications: URL = systemApplications, confirmedDuplicateUpdate: URL? = nil, validatePlaced: ((URL) throws -> Void)? = nil) throws -> URL {
         let home = suppliedHome.resolvingSymlinksInPath()
-        let app = destination(home: home, systemApplications: systemApplications)
+        let app = confirmedDuplicateUpdate ?? destination(home: home, systemApplications: systemApplications)
+        let locations = locations(home: home, systemApplications: systemApplications)
         let data = home.appendingPathComponent("Library/Application Support/Corporate VPN Router")
         for url in [app, data] { try rejectLink(url) }
         let incomingInfo = try PropertyListSerialization.propertyList(from: Data(contentsOf: source.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any]
@@ -185,7 +186,7 @@ enum AppInstallation {
                 throw InstallationError(step: "Запущена устаревшая копия Router", detail: "Установленная сборка \(current) новее сборки \(next). Откройте \(app.path). Для намеренного отката завершите Router и восстановите сохранённую копию вручную.")
             }
         }
-        let agentURL = try agent(home, systemApplications: systemApplications, allowRelocation: true)
+        let agentURL = try agent(home, app: app, systemApplications: systemApplications, allowRelocation: true)
         try verify(source, requirement: requirement)
         try checked("Нет доступа к папке данных: \(data.path)") {
             try fm.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -205,10 +206,13 @@ enum AppInstallation {
                 throw InstallationError(step: "Установленная копия изменилась", detail: "Замена отменена; откройте установленный Router.")
             }
         }
-        let userApp = home.appendingPathComponent("Applications/" + appName)
-        let sharedApp = systemApplications.appendingPathComponent(appName)
-        if fm.fileExists(atPath: userApp.path) && fm.fileExists(atPath: sharedApp.path) {
-            throw InstallationError(step: "Найдены две папки установки Router", detail: "\(userApp.path)\n\(sharedApp.path)\nОбе копии сохранены. Завершите Router и оставьте одну папку установки; настройки не удаляйте.")
+        if confirmedDuplicateUpdate != nil {
+            guard locations.contains(where: { sameLocation($0, app) }),
+                  fm.fileExists(atPath: app.path) else {
+                throw InstallationError(step: "Папка установки изменилась", detail: "Закройте это окно и снова откройте скачанный Router.")
+            }
+        } else if locations.allSatisfy({ fm.fileExists(atPath: $0.path) }) {
+            throw InstallationError(step: "Найдены две папки установки Router", detail: locations.map(\.path).joined(separator: "\n") + "\nОткройте скачанный Router в Finder, чтобы подтвердить обновление выбранной копии.")
         }
         if sameLocation(source, app) { return app }
         try checked("Нет доступа к папке установки: \(app.deletingLastPathComponent().path)") {
@@ -251,9 +255,9 @@ enum AppInstallation {
                let value = try PropertyListSerialization.propertyList(from: oldAgent, format: nil) as? [String: Any],
                value["ProgramArguments"] as? [String] != [app.appendingPathComponent("Contents/MacOS/CorporateVPNRouter").path, "--login"] {
                 wroteAgent = true
-                try relocateLogin(home: home, systemApplications: systemApplications)
+                try relocateLogin(home: home, app: app, systemApplications: systemApplications)
             }
-            _ = try agent(home, systemApplications: systemApplications)
+            _ = try agent(home, app: app)
         } catch {
             let original = error
             do {

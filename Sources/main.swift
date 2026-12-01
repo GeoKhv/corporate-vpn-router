@@ -17,10 +17,12 @@ do{
     case "--ui","--login":
 #if CVR_SELECTIVE_TUN
         let source = try Lifecycle.sourceApp()
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: AppInstallation.identifier)
-            .contains { item in item.processIdentifier != getpid() && item.bundleURL.map { AppInstallation.sameLocation($0, paths.app) } == true }
-        let plan = try FirstLaunchPlan.make(source: source, paths: paths, running: running)
-        let handedOff = try StartupHandoff.requestedToken() != nil && BetaInstall.isInstalledCopy(source, paths)
+        let locations = AppInstallation.locations(home: paths.home, systemApplications: paths.systemApplications)
+        let running = StartupHandoff.menuIsLocked(paths) ? StartupHandoff.runningInstalled(in: locations)?.bundleURL : nil
+        let preferredPaths = ProductPaths(root: paths.home.path, systemApplications: paths.systemApplications, installedApplication: running)
+        let plan = try FirstLaunchPlan.make(source: source, paths: preferredPaths, running: running != nil)
+        let paths = ProductPaths(root: paths.home.path, systemApplications: paths.systemApplications, installedApplication: plan.destination)
+        let handedOff = try plan.action != .runInstalled && StartupHandoff.requestedToken() != nil && BetaInstall.isInstalledCopy(source, paths)
         if plan.action != .runInstalled && !handedOff {
             guard mode != "--login" else { throw InstallationError(step: "Автозапуск указывает на переносную копию", detail: "Откройте Router обычным двойным кликом для установки. Настройки сохранены.") }
             let app = NSApplication.shared, delegate = FirstLaunchWindow(source: source, paths: paths, plan: plan)
@@ -61,9 +63,9 @@ do{
             }
             if flock(lockFD,LOCK_EX|LOCK_NB) != 0 {
 #if CVR_SELECTIVE_TUN
-                if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppInstallation.identifier)
-                    .first(where: { item in item.processIdentifier != getpid() && item.bundleURL.map { AppInstallation.sameLocation($0, paths.app) } == true }) {
+                if errno == EWOULDBLOCK, let existing = StartupHandoff.runningInstalled(in: locations) {
                     existing.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+                    if mode == "--ui", let bundle = existing.bundleURL { NSWorkspace.shared.open(bundle) }
                     StartupDiagnostics.shared.record("installed_instance_already_running")
                     StartupHandoff.acknowledge(paths)
                 }
@@ -71,7 +73,7 @@ do{
                 exit(0)
             }
 #if CVR_SELECTIVE_TUN
-            try AppInstallation.relocateLogin(home: paths.home, systemApplications: paths.systemApplications)
+            try AppInstallation.relocateLogin(home: paths.home, app: paths.app, systemApplications: paths.systemApplications)
 #endif
 #if CVR_DEMO_SINGLE && !CVR_SELECTIVE_TUN
             try BetaInstall.registerLogin(paths)
@@ -88,10 +90,11 @@ do{
     }
 }catch{
 #if CVR_SELECTIVE_TUN
-    StartupDiagnostics.shared.record("startup_failed", AppInstallation.describe(error))
     if mode == "--ui" {
         let app = NSApplication.shared, delegate = FirstLaunchWindow(source: Bundle.main.bundleURL, paths: paths, error: error)
         app.setActivationPolicy(.regular); app.delegate = delegate; app.run(); withExtendedLifetime(delegate) {}
+    } else {
+        StartupDiagnostics.shared.record("startup_failed", AppInstallation.describe(error))
     }
 #else
 if mode=="--ui" {

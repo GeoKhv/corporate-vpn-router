@@ -79,6 +79,21 @@ final class StartupDiagnostics {
 
 enum FirstLaunchAction: Equatable { case runInstalled, install, openExisting }
 enum StartupHandoff {
+    static func menuIsLocked(_ paths: ProductPaths) -> Bool {
+        let url = paths.data.appendingPathComponent("menu.lock")
+        let fd = open(url.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
+    static func runningInstalled(in locations: [URL]) -> NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: AppInstallation.identifier).first { item in
+            guard item.processIdentifier != getpid(), let bundle = item.bundleURL else { return false }
+            return locations.contains { AppInstallation.sameLocation(bundle, $0) }
+        }
+    }
+
     static func receipt(_ token: String, paths: ProductPaths) throws -> URL {
         guard UUID(uuidString: token) != nil else { throw RouterError.invalidConfiguration }
         let url = paths.home.appendingPathComponent("Library/Logs/Corporate VPN Router/handoff-\(token).txt")
@@ -95,9 +110,7 @@ enum StartupHandoff {
         try? Data("ready\n".utf8).write(to: url, options: .withoutOverwriting)
     }
     static func openInstalled(_ target: URL, paths: ProductPaths, timeout: TimeInterval = 25, request: ((URL, String) throws -> Void)? = nil) throws {
-        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppInstallation.identifier)
-            .first { item in item.processIdentifier != getpid() && item.bundleURL.map { AppInstallation.sameLocation($0, target) } == true }
-        if let existing {
+        if menuIsLocked(paths), let existing = runningInstalled(in: [target]) {
             existing.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
             _ = try AppInstallation.run("/usr/bin/open", [target.path], step: "Не удалось открыть существующее окно")
             return
@@ -118,37 +131,44 @@ struct FirstLaunchPlan {
     let action: FirstLaunchAction
     let destination: URL
     let message: String
+    var updatesDuplicate = false
+
     static func make(source: URL, paths: ProductPaths, running: Bool = false) throws -> FirstLaunchPlan {
         let fm = FileManager.default
-        let user = paths.home.appendingPathComponent("Applications/" + AppInstallation.appName)
-        let system = paths.systemApplications.appendingPathComponent(AppInstallation.appName)
-        if fm.fileExists(atPath: user.path) && fm.fileExists(atPath: system.path) {
-            throw InstallationError(step: "Найдены две установки Router", detail: "Обе копии сохранены. Отчёт поможет выбрать одну установку без потери настроек.")
+        let locations = AppInstallation.locations(home: paths.home, systemApplications: paths.systemApplications)
+        // Finder can open either installed bundle. Use that bundle for resources,
+        // login and Sparkle, while both copies share one set of user data.
+        if let opened = locations.first(where: {
+            AppInstallation.sameLocation(source, $0) && (try? AppInstallation.rejectLink($0)) != nil
+        }) {
+            return FirstLaunchPlan(action: .runInstalled, destination: opened, message: "")
         }
         try AppInstallation.rejectLink(paths.app)
-        if AppInstallation.sameLocation(source, paths.app) {
-            return FirstLaunchPlan(action: .runInstalled, destination: paths.app, message: "")
-        }
         if fm.fileExists(atPath: paths.app.path) {
             let old = try BundleMetadata.read(paths.app), new = try BundleMetadata.read(source)
             guard old.identifier == AppInstallation.identifier else {
                 throw InstallationError(step: "Папка занята другим приложением", detail: paths.app.path)
             }
             let order = old.build.compare(new.build, options: .numeric)
+            let duplicate = locations.allSatisfy { fm.fileExists(atPath: $0.path) }
+            let notice = duplicate ? "На Mac установлены две копии Router. " : ""
+            let preservation = duplicate ? " Вторая копия останется в своей папке." : ""
             if old.edition != new.edition && order != .orderedDescending {
                 if running {
                     return FirstLaunchPlan(action: .openExisting, destination: paths.app,
-                        message: "Сейчас работает Router \(old.edition). Для перехода на \(new.edition) завершите установленный Router через меню и снова откройте скачанную копию.")
+                        message: notice + "Сейчас работает Router \(old.edition). Для перехода на \(new.edition) завершите установленный Router через меню и снова откройте скачанную копию.")
                 }
                 return FirstLaunchPlan(action: .install, destination: paths.app,
-                    message: "Сменить редакцию Router с \(old.edition) \(old.version) на \(new.edition) \(new.version)? Сохранённые настройки останутся доступны. Обновления будут приходить для \(new.edition).")
+                    message: notice + "Сменить редакцию Router в указанной папке с \(old.edition) \(old.version) на \(new.edition) \(new.version)? Настройки сохранятся. Обновления будут приходить для \(new.edition)." + preservation,
+                    updatesDuplicate: duplicate)
             }
             if running || order != .orderedAscending {
                 return FirstLaunchPlan(action: .openExisting, destination: paths.app,
-                    message: "Router \(old.version) уже установлен\(running ? " и работает" : ""). Откроется существующая копия; замена не требуется.")
+                    message: notice + "Router \(old.version) уже установлен\(running ? " и работает" : ""). Откроется копия из указанной папки.")
             }
             return FirstLaunchPlan(action: .install, destination: paths.app,
-                message: "Обновить установленный Router \(old.version) до \(new.version)? Прежняя копия будет сохранена для отката. Настройки, рабочие сайты и помощник сохранятся.")
+                message: notice + "Обновить Router в указанной папке с \(old.version) до \(new.version)? Прежняя версия будет сохранена для отката. Настройки, рабочие сайты и помощник сохранятся." + preservation,
+                updatesDuplicate: duplicate)
         }
         return FirstLaunchPlan(action: .install, destination: paths.app,
             message: "Router установится в постоянную папку Вашего пользователя и откроется оттуда. Перемещать приложение вручную не нужно.")
@@ -187,8 +207,9 @@ final class FirstLaunchWindow: NSObject, NSApplicationDelegate, NSWindowDelegate
     var busy = false
     var finish: () -> Void = { NSApp.terminate(nil) }
     // Injection is used by the native window tests; production uses the real transaction.
-    var install: (URL, ProductPaths) throws -> URL = { source, paths in
-        try AppInstallation.install(source: source, home: paths.home, systemApplications: paths.systemApplications)
+    var install: (URL, ProductPaths, FirstLaunchPlan) throws -> URL = { source, paths, plan in
+        try AppInstallation.install(source: source, home: paths.home, systemApplications: paths.systemApplications,
+            confirmedDuplicateUpdate: plan.updatesDuplicate ? plan.destination : nil)
     }
     var launch: ((URL) throws -> Void)?
     init(source: URL, paths: ProductPaths, plan: FirstLaunchPlan? = nil, error: Error? = nil) {
@@ -202,7 +223,7 @@ final class FirstLaunchWindow: NSObject, NSApplicationDelegate, NSWindowDelegate
         title.font = .boldSystemFont(ofSize: 22)
         message.font = .systemFont(ofSize: 14)
         message.maximumNumberOfLines = 8
-        let location = NSTextField(wrappingLabelWithString: "Папка: " + paths.app.path.replacingOccurrences(of: paths.home.path, with: "~"))
+        let location = NSTextField(wrappingLabelWithString: "Папка: " + (plan?.destination ?? source).path.replacingOccurrences(of: paths.home.path, with: "~"))
         location.textColor = .secondaryLabelColor; location.font = .systemFont(ofSize: 11)
         primary.target = self; primary.action = #selector(proceed); primary.keyEquivalent = "\r"
         cancel.target = self; cancel.action = #selector(cancelInstall); cancel.keyEquivalent = "\u{1b}"
@@ -214,6 +235,7 @@ final class FirstLaunchWindow: NSObject, NSApplicationDelegate, NSWindowDelegate
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 28), stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -28), stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: 28), stack.bottomAnchor.constraint(lessThanOrEqualTo: window.contentView!.bottomAnchor, constant: -24)])
         message.stringValue = plan?.message ?? "Не удалось запустить Router."
         if plan?.action == .openExisting { primary.title = "Открыть установленное" }
+        if plan?.updatesDuplicate == true { primary.title = "Обновить и открыть" }
         if let initialError { failure(initialError) }
         window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
@@ -224,7 +246,7 @@ final class FirstLaunchWindow: NSObject, NSApplicationDelegate, NSWindowDelegate
         StartupDiagnostics.shared.record("install_confirmed", "destination=\(plan.destination.path) action=\(plan.action)")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let target = plan.action == .install ? try self.install(self.source, self.paths) : plan.destination
+                let target = plan.action == .install ? try self.install(self.source, self.paths, plan) : plan.destination
                 try AppInstallation.verify(target)
                 StartupDiagnostics.shared.record("installed_verified", target.path)
                 if let launch = self.launch { try launch(target) }

@@ -26,7 +26,7 @@ if CommandLine.arguments.contains("--preview") || CommandLine.arguments.contains
     app.setActivationPolicy(.regular)
     let failure: Error? = CommandLine.arguments.contains("--preview-error") ? InstallationError(step:"Установка проверена, но открытие не подтверждено",detail:"macOS могла остановить запуск до появления окна. Прежняя копия сохранена для отката. Сохраните отчёт; если macOS не даёт открыть Router, используйте сборщик из комплекта.") : nil
     let preview=FirstLaunchWindow(source:source,paths:paths,plan:try FirstLaunchPlan.make(source:source,paths:paths),error:failure)
-    preview.install={_,_ in throw InstallationError(step:"Проверка интерфейса",detail:"Это локальный тестовый экран; приложение не устанавливается.")}
+    preview.install={_,_,_ in throw InstallationError(step:"Проверка интерфейса",detail:"Это локальный тестовый экран; приложение не устанавливается.")}
     app.delegate=preview; app.run(); withExtendedLifetime(preview) {}; exit(0)
 }
 let first=try FirstLaunchPlan.make(source:source,paths:paths)
@@ -34,7 +34,7 @@ require(first.action == .install,"fresh Downloads begins installation")
 require(first.destination == home.appendingPathComponent("Applications/"+AppInstallation.appName),"fresh user destination")
 let cancelled=FirstLaunchWindow(source:source,paths:paths,plan:first)
 var finished=false, installed=false
-cancelled.finish={finished=true}; cancelled.install={_,_ in installed=true; return paths.app}
+cancelled.finish={finished=true}; cancelled.install={_,_,_ in installed=true; return paths.app}
 cancelled.cancelInstall()
 require(finished && !installed && !fm.fileExists(atPath:paths.app.path),"cancel must not install")
 print("PASS explicit initial plan and cancellation with no application/data installation")
@@ -74,7 +74,7 @@ require(String(decoding:agentBytes,as:UTF8.self).contains(target.path),"login ta
 var relocated = try PropertyListSerialization.propertyList(from:agentBytes,format:nil) as! [String:Any]
 relocated["ProgramArguments"]=[home.appendingPathComponent("Downloads/"+AppInstallation.appName+"/Contents/MacOS/CorporateVPNRouter").path,"--login"]
 try PropertyListSerialization.data(fromPropertyList:relocated,format:.xml,options:0).write(to:agent)
-try AppInstallation.relocateLogin(home:home,systemApplications:shared)
+try AppInstallation.relocateLogin(home:home,app:target)
 require(try Data(contentsOf:agent)==agentBytes,"recognised login entry repaired without enabling a new one")
 let driver=RouterUpdates(owner:BetaMenu(paths:paths))
 require(AppInstallation.sameLocation(driver.updater.hostBundle.bundleURL,target),"Sparkle must target installed path")
@@ -120,9 +120,34 @@ print("PASS system folder, busy old copy, post-placement failure rollback, backu
 
 let conflict=oldHome.appendingPathComponent("Applications/"+AppInstallation.appName)
 try fm.createDirectory(at:conflict.deletingLastPathComponent(),withIntermediateDirectories:true)
-try fm.copyItem(at:source,to:conflict)
-do { _=try FirstLaunchPlan.make(source:source,paths:existing); fatalError("duplicate destinations accepted") } catch {}
-require(fm.fileExists(atPath:conflict.path) && fm.fileExists(atPath:systemApp.path),"duplicates preserved")
+try fm.copyItem(at:old,to:conflict)
+let duplicatePaths=ProductPaths(root:oldHome.path,systemApplications:shared)
+for opened in [systemApp, conflict] {
+    let plan=try FirstLaunchPlan.make(source:opened,paths:duplicatePaths)
+    require(plan.action == .runInstalled && AppInstallation.sameLocation(plan.destination, opened),"either directly opened installation runs")
+}
+let activeSystem=ProductPaths(root:oldHome.path,systemApplications:shared,installedApplication:systemApp)
+try BetaInstall.registerLogin(activeSystem)
+let systemAgent=try BetaInstall.checkedAgent(activeSystem)
+let activePlan=try FirstLaunchPlan.make(source:source,paths:activeSystem,running:true)
+require(activePlan.action == .openExisting && AppInstallation.sameLocation(activePlan.destination, systemApp),"portable app opens the running installation")
+let systemSignature=systemApp.appendingPathComponent("Contents/_CodeSignature/CodeResources")
+let originalSystem=try Data(contentsOf:systemSignature)
+let recoveryPlan=try FirstLaunchPlan.make(source:source,paths:duplicatePaths)
+require(recoveryPlan.action == .install && recoveryPlan.updatesDuplicate && AppInstallation.sameLocation(recoveryPlan.destination, conflict),"portable update names the selected installation")
+let recovery=FirstLaunchWindow(source:source,paths:duplicatePaths,plan:recoveryPlan)
+var recovered:URL?, recoveryFinished=false
+recovery.launch={recovered=$0}; recovery.finish={recoveryFinished=true}
+recovery.show()
+require(recovery.primary.title == "Обновить и открыть" && !recovery.primary.isHidden,"conflict screen offers to update and open")
+recovery.proceed(); wait {recoveryFinished || !recovery.busy}
+require(recoveryFinished && recovered.map { AppInstallation.sameLocation($0,conflict) } == true,"recovery opens the confirmed installation: \(recovery.message.stringValue)")
+recovery.window.orderOut(nil)
+require(try BundleMetadata.read(conflict).build == BundleMetadata.read(source).build,"selected copy updated")
+require(try Data(contentsOf:systemSignature) == originalSystem,"other signed installation preserved")
+require(try String(contentsOf:settings) == "preserve-test-settings","shared settings preserved")
+require(try BetaInstall.checkedAgent(duplicatePaths) == systemAgent,"existing login item follows the selected installation")
+try AppInstallation.verify(systemApp)
 let failed=FirstLaunchWindow(source:source,paths:paths,error:InstallationError(step:"Fixture startup failure",detail:"no network"))
 failed.show()
 require(!failed.report.isHidden && failed.primary.isHidden,"failure report button")
@@ -136,7 +161,7 @@ flow.launch={launched=$0}; flow.finish={completed=true}
 flow.show(); flow.proceed(); wait {completed || !flow.busy}
 require(completed && launched.map { AppInstallation.sameLocation($0,flowPaths.app) } == true,"confirmed UI installs then opens verified destination")
 flow.window.orderOut(nil)
-print("PASS duplicate protection, error report button, confirmed installation UI transaction")
+print("PASS direct launch from either installation, confirmed duplicate recovery, error report button and fresh installation")
 require(!StartupDiagnostics.shared.report().contains("preserve-test-settings"),"no settings in startup report")
 let savedReport=try StartupDiagnostics.shared.exportReport()
 require(try String(contentsOf:savedReport)==StartupDiagnostics.shared.report(),"one-click report writes full startup metadata")
