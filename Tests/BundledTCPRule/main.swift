@@ -230,7 +230,7 @@ func run() throws {
             try JSONFile.write(true,to:v1)
             try fm.removeItem(at:marker)
             try reply((try JSONSerialization.jsonObject(with:widened.enrollment(desktop:desktop)) as! [String:Any])["rules"]!)
-            require(menu.retirementDecision(host:retired,profile:widened) == .remove,"recognizes widened starter despite v1 receipt")
+            require(menu.shouldRetireStarterRoute(host:retired,profile:widened),"recognizes widened starter despite v1 receipt")
             require(menu.applyBundledRuleIfNeeded(connectAfterward:false),"0.3.47 repair starts")
             waitFor("repair commits and records v2"){!menu.applyingBundledRule && fm.fileExists(atPath:marker.path)}
             var repaired = widened
@@ -241,17 +241,39 @@ func run() throws {
             try fm.removeItem(at:marker)
             try fm.removeItem(at:previous)
             try JSONFile.write(widened,to:menu.workURL)
-            var decisions = 0
-            menu.chooseSystemRoute = { host in
-                require(host == retired,"confirm only configured starter host")
-                decisions += 1
-                return false
+            try reply((try JSONSerialization.jsonObject(with:widened.enrollment(desktop:desktop)) as! [String:Any])["rules"]!)
+            require(menu.applyBundledRuleIfNeeded(connectAfterward:false),"unrecognized widened starter is repaired without a dialog")
+            waitFor("silent repair commits"){!menu.applyingBundledRule && fm.fileExists(atPath:marker.path)}
+            require(menu.storedWork() == repaired, "macOS default applies to the ambiguous legacy rule")
+            require(!menu.applyBundledRuleIfNeeded(connectAfterward:true),"repair is performed once")
+
+            var chosen = widened
+            try chosen.setDesktopRoute(host:retired,throughVPN:true,isVDI:true)
+            require(!menu.shouldRetireStarterRoute(host:retired,profile:chosen),"honor explicit VDI VPN selection")
+            menu.settings()
+            let panel = menu.sitesPanel
+            require(panel.vdiHost == retired && panel.purmsHost == desktop, "RED controls target the signed VDI and enrolled desktop")
+            require(panel.vdiRoute.selectedSegment == 0 && panel.purmsRoute.selectedSegment == 1, "VDI uses macOS and PURMS uses VPN by default")
+            func selectRoute(_ control: NSSegmentedControl, _ index: Int) {
+                control.selectedSegment = index
+                require(control.sendAction(control.action,to:control.target), "route selector action is connected")
             }
-            require(!menu.applyBundledRuleIfNeeded(connectAfterward:false) && !fm.fileExists(atPath:marker.path),"defer ambiguous rule until connect")
-            require(!menu.applyBundledRuleIfNeeded(connectAfterward:true) && decisions == 1,"ask at connection")
-            require(menu.storedWork() == widened && fm.fileExists(atPath:marker.path),"remember custom route")
-            require(!menu.applyBundledRuleIfNeeded(connectAfterward:true) && decisions == 1,"respect user decision on later connects")
-            print("PASS 0.3.47 repair, backup, ambiguous profile, user choice and one-time receipt")
+            selectRoute(panel.vdiRoute, 1)
+            require(panel.draft.work(retired) && panel.draft.work(desktop), "both through VPN")
+            selectRoute(panel.purmsRoute, 0)
+            require(panel.draft.work(retired) && !panel.draft.work(desktop) && panel.draft.work("other." + suffix), "opposite routes preserve wildcard siblings")
+            menu.savePolicy()
+            waitFor("route selections committed"){menu.storedWork() == panel.draft && !panel.applying}
+            require(Provisioning.enrollmentDesktop(status:["approvedRDPHost":desktop],resources:resources,paths:paths,profile:menu.storedWork()!) == desktop, "enrolled custom desktop survives system mode")
+            selectRoute(panel.vdiRoute, 0)
+            require(!panel.draft.work(retired) && !panel.draft.work(desktop), "both through macOS")
+            menu.cancelChanges()
+            require(panel.draft.work(retired) && !panel.draft.work(desktop), "cancel restores both controls")
+            selectRoute(panel.purmsRoute, 1)
+            require(panel.draft.work(desktop) && panel.draft.work(retired), "can restore PURMS without changing VDI")
+            menu.settingsWindow?.orderOut(nil)
+            print("PASS RED independent VDI and PURMS controls, four combinations, save and cancel")
+            print("PASS 0.3.47 repair, backup, automatic system route and explicit VDI override")
             print("PASS starter tree retirement, cancel, retry, custom ports and manual re-addition")
         }
         print("PASS starter alias migration with prior receipts, cancelled approval, retry, conflict and manual removal")

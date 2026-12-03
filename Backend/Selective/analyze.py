@@ -169,6 +169,8 @@ async def analyze(text, data, resources):
         if len(aliases) != 1:
             return dict(stage='short_name', message='Короткое имя не привязано. Укажите его полное рабочее имя и включите короткое имя в правиле.')
         host = aliases[0]
+    if host in cfg.get('systemRouteHosts', []):
+        return dict(stage='system_route', message='Для этого адреса выбран обычный маршрут macOS.')
     if host in cfg['beforeLogin']:
         return dict(stage='excluded', message='Это имя предназначено для доступа до входа.')
     rule = matched_rule(cfg, host)

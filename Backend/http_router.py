@@ -42,7 +42,7 @@ def authority(value, default=None):
 
 
 def is_work(cfg, host):
-    return host not in cfg['beforeLogin'] and any(
+    return host not in cfg['beforeLogin'] and host not in cfg.get('systemRouteHosts', []) and any(
         host == row['domain'] or (row['scope'] == 'tree' and host.endswith('.' + row['domain']))
         for row in cfg['sites'])
 

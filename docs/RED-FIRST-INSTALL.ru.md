@@ -1,8 +1,8 @@
 # Corporate VPN Router RED — установка с нуля на Mac
 
-Инструкция для коллег, которые впервые устанавливают RED. Актуальная сборка на 3 декабря 2026 года — **0.3.48 RED**. Рабочие адреса уже включены в комплект: вручную собирать список сайтов не нужно.
+Инструкция для коллег, которые впервые устанавливают RED. Актуальная сборка на 3 декабря 2026 года — **0.3.49 RED**. Рабочие адреса уже включены в комплект: вручную собирать список сайтов не нужно.
 
-[**Скачать RED — ZIP для Mac**](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.48/Corporate-VPN-Router-0.3.48-STARTER-work-sites-macOS-arm64.zip) · [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.48/Corporate-VPN-Router-0.3.48-STARTER-work-sites-macOS-arm64.zip.sha256) · [Страница проекта и новые версии](../README.md)
+[**Скачать RED — ZIP для Mac**](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.49/Corporate-VPN-Router-0.3.49-STARTER-work-sites-macOS-arm64.zip) · [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.49/Corporate-VPN-Router-0.3.49-STARTER-work-sites-macOS-arm64.zip.sha256) · [Страница проекта и новые версии](../README.md)
 
 ## 1. Перед установкой
 
@@ -14,7 +14,7 @@
 
 ## 2. Скачайте ZIP и откройте приложение
 
-1. Откройте ссылку [«Скачать RED — ZIP для Mac»](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.48/Corporate-VPN-Router-0.3.48-STARTER-work-sites-macOS-arm64.zip) в браузере.
+1. Откройте ссылку [«Скачать RED — ZIP для Mac»](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.49/Corporate-VPN-Router-0.3.49-STARTER-work-sites-macOS-arm64.zip) в браузере.
 2. В Finder откройте «Загрузки» (Downloads). Дважды щёлкните по ZIP, если браузер ещё не распаковал его.
 3. Откройте распакованное приложение Corporate VPN Router двойным щелчком. Переносить его в «Программы» (Applications) вручную необязательно: при запуске из «Загрузок» Router предложит установку сам. Если уже перенесли в Applications, откройте его там.
 
@@ -89,7 +89,7 @@ Router пока не имеет Developer ID и нотариального за�
 - Откройте привычный рабочий ресурс, например Jira или OWA.
 - Откройте обычный внешний сайт: он должен работать по обычному маршруту macOS.
 - Если используете ПУРМС, откройте привычную карточку подключения в Windows App. В RED подготовлен стандартный рабочий адрес.
-- Если используете VDI через VMware Horizon, стандартный профиль оставляет его на обычном маршруте macOS. Если Router предложит выбор, для стандартного профиля выберите «Использовать маршрут macOS».
+- Внешний сервер VDI в VMware Horizon по умолчанию использует маршрут macOS. Маршруты для VDI и ПУРМС можно изменить по отдельности в «Доступы…».
 
 Статус «Подключено» означает готовность туннеля и маршрутов, но не гарантирует, что у вашей учётной записи есть доступ к каждому сервису.
 

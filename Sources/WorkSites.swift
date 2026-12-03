@@ -28,6 +28,8 @@ struct WorkProfile: Codable, Equatable {
     var beforeLogin: [String] = []
     var searchDomains: [String]?
     var ports = [443]
+    var systemRouteHosts: [String]?
+    var vdiWorkHost: String?
     mutating func defaultToAnyTCP() {
         guard !sites.isEmpty else { return }
         version = 2
@@ -113,7 +115,7 @@ struct WorkProfile: Codable, Equatable {
         return try enrollment(desktop: desktop)
     }
     func work(_ h: String) -> Bool {
-        !beforeLogin.contains(h) && sites.contains { h == $0.domain || ($0.scope == "tree" && h.hasSuffix("."+$0.domain)) }
+        !(systemRouteHosts ?? []).contains(h) && !beforeLogin.contains(h) && sites.contains { h == $0.domain || ($0.scope == "tree" && h.hasSuffix("."+$0.domain)) }
     }
 }
 struct PortableRules: Codable {
@@ -176,6 +178,11 @@ final class MessageLabel: NSTextField {
 final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var draft = WorkProfile()
     var base = WorkProfile()
+    let desktopRoutes = NSStackView()
+    let vdiRoute = NSSegmentedControl(labels:["macOS","Рабочий VPN"],trackingMode:.selectOne,target:nil,action:nil)
+    let purmsRoute = NSSegmentedControl(labels:["macOS","Рабочий VPN"],trackingMode:.selectOne,target:nil,action:nil)
+    var vdiHost: String?
+    var purmsHost: String?
     var editing: Int?
     var applying = false
     let table = NSTableView()
@@ -216,8 +223,30 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 }
 
 extension WorkProfile {
+    mutating func setDesktopRoute(host: String, throughVPN: Bool, isVDI: Bool) throws {
+        guard Configuration.validHost(host), host.contains(".") else { throw RouterError.invalidConfiguration }
+        var direct = (systemRouteHosts ?? []).filter { $0 != host }
+        if throughVPN {
+            guard !beforeLogin.contains(host) else { throw ProxyFailure("Этот адрес указан в списке доступа до входа.") }
+            let covered = sites.contains { host == $0.domain || ($0.scope == "tree" && host.hasSuffix("." + $0.domain)) }
+            guard covered || sites.count < 256 else { throw RouterError.invalidConfiguration }
+            systemRouteHosts = direct.isEmpty ? nil : direct
+            if !covered {
+                sites.append(WorkSite(domain:host,scope:"exact",tcp:isVDI ? .any : .selected([3389])))
+                version = 2
+            }
+        } else {
+            if isVDI && vdiWorkHost == host && sites.count > 1 {
+                sites.removeAll { $0 == WorkSite(domain:host,scope:"exact",tcp:.any) }
+            }
+            direct.append(host)
+            systemRouteHosts = direct.sorted()
+        }
+        if isVDI { vdiWorkHost = throughVPN ? host : nil }
+    }
+
     func matching(_ host: String) -> WorkSite? {
-        guard !beforeLogin.contains(host) else { return nil }
+        guard !beforeLogin.contains(host), !(systemRouteHosts ?? []).contains(host) else { return nil }
         return sites.filter { $0.domain == host || ($0.scope == "tree" && host.hasSuffix("." + $0.domain)) }
             .max { $0.domain.count < $1.domain.count }
     }
@@ -363,9 +392,28 @@ extension BetaMenu {
             p.saveButton.title="Сохранить";p.saveButton.target=self;p.saveButton.action=#selector(savePolicy);p.saveButton.bezelStyle = .rounded
             let spacer=NSView();spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1),for:.horizontal)
             let bar=NSStackView(views:[p.more,spacer,p.stateLabel,p.cancelButton,p.saveButton]);bar.widthAnchor.constraint(equalToConstant:675).isActive=true
+#if CVR_SELECTIVE_TUN && CVR_UPDATES
+            if let aliases = try? StarterHTTPSAliases.load(resources.appendingPathComponent(StarterHTTPSAliases.filename)) {
+                p.vdiHost = aliases.retiredTreeHost
+                var profile = storedWork() ?? WorkProfile()
+                profile.systemRouteHosts = nil
+                let status = SelectiveRouter.helperReply(resources:resources)
+                let desktop = Provisioning.enrollmentDesktop(status:status,resources:resources,paths:paths,profile:profile)
+                p.purmsHost = desktop.isEmpty ? nil : desktop
+            }
+            for (label,control,host) in [("VDI · внешний сервер",p.vdiRoute,p.vdiHost),("ПУРМС",p.purmsRoute,p.purmsHost)] where host != nil {
+                let caption = NSTextField(labelWithString:label)
+                control.toolTip = host
+                control.target = self
+                control.action = #selector(desktopRouteChanged(_:))
+                p.desktopRoutes.addArrangedSubview(caption)
+                p.desktopRoutes.addArrangedSubview(control)
+            }
+#endif
+            p.desktopRoutes.isHidden = p.desktopRoutes.arrangedSubviews.isEmpty
             let column=makeColumn([addTitle,hint,scroll(p.address,width:675,height:56),pasteRow,p.preview,p.previewBox,
                 NSTextField(labelWithString:"Мои доступы"),p.search,scroll(p.table,width:675,height:168),actions,p.editBox,
-                p.advancedToggle,p.advanced,settingsNote,bar],spacing:8)
+                p.desktopRoutes,p.advancedToggle,p.advanced,settingsNote,bar],spacing:8)
             p.column=column;attachColumn(column,to:w)
             settingsWindow=w
             p.base=storedWork() ?? WorkProfile(); p.draft=p.base
@@ -397,8 +445,23 @@ extension BetaMenu {
         if p.draft.searchDomains != p.base.searchDomains {n+=1}
         return n==0 && p.draft != p.base ? 1:n
     }
+    @objc func desktopRouteChanged(_ control: NSSegmentedControl) {
+        let p = sitesPanel
+        let isVDI = control === p.vdiRoute
+        guard let host = isVDI ? p.vdiHost : p.purmsHost else { return }
+        readLogin()
+        do {
+            try p.draft.setDesktopRoute(host:host,throughVPN:control.selectedSegment == 1,isVDI:isVDI)
+            changedDraft()
+        } catch { refreshState(); settingsNote.stringValue = error.localizedDescription }
+    }
+
     func refreshState() {
         let p=sitesPanel,n=changeCount()
+        for (control,host) in [(p.vdiRoute,p.vdiHost),(p.purmsRoute,p.purmsHost)] {
+            if let host { control.selectedSegment = p.draft.work(host) ? 1 : 0 }
+            control.isEnabled = !p.applying && p.editing == nil
+        }
         let queued=queuedProfile(for:p.base)
         let saved=queued ?? p.base
         if p.applying { p.stateLabel.stringValue="Применяем правила…";p.stateLabel.textColor = .secondaryLabelColor }
@@ -513,7 +576,7 @@ extension BetaMenu {
             readLogin()
             let old=sitesPanel.draft
             if let portable=try? JSONDecoder().decode(PortableRules.self,from:data), portable.kind=="work-rules" {
-                sitesPanel.draft=WorkProfile(version:2,sites:portable.sites,beforeLogin:old.beforeLogin,searchDomains:portable.searchDomains.isEmpty ? nil:portable.searchDomains,ports:portable.ports)
+                sitesPanel.draft=WorkProfile(version:2,sites:portable.sites,beforeLogin:old.beforeLogin,searchDomains:portable.searchDomains.isEmpty ? nil:portable.searchDomains,ports:portable.ports,systemRouteHosts:old.systemRouteHosts,vdiWorkHost:old.vdiWorkHost)
                 changedDraft();return
             }
             if let rule = try? JSONDecoder().decode(SharedTCPRule.self, from:data) {
@@ -808,7 +871,7 @@ extension BetaMenu {
         } else if var draft=edited, bundled {
             // Add migration changes only to rows the user has not independently edited.
             for row in old.sites where !new.sites.contains(where: { $0.domain == row.domain }) {
-                draft.sites.removeAll { $0 == row }
+                if draft.vdiWorkHost != row.domain { draft.sites.removeAll { $0 == row } }
             }
             for row in new.sites {
                 let previous=old.sites.first { $0.domain==row.domain }
@@ -1022,8 +1085,6 @@ extension BetaMenu {
 }
 
 #if CVR_SELECTIVE_TUN && CVR_UPDATES
-enum StarterRouteDecision { case keep, remove, ask }
-
 struct StarterHTTPSAliases: Decodable {
     static let filename = "StarterHTTPSAliases.json"
     static let receipt = "starter-https-aliases-v1.applied"
@@ -1156,14 +1217,14 @@ extension BetaMenu {
 
     // A previous save and the TCP migration receipt let us distinguish an upgraded
     // starter row from a custom rule that happens to allow all ports.
-    func retirementDecision(host: String, profile: WorkProfile) -> StarterRouteDecision {
+    func shouldRetireStarterRoute(host: String, profile: WorkProfile) -> Bool {
         let legacy = WorkSite(domain:host,scope:"tree")
-        guard let row = profile.sites.first(where: { $0.domain == host }),
-              row.scope == "tree", row.alias == nil, !profile.beforeLogin.contains(host) else { return .keep }
+        guard profile.vdiWorkHost != host, let row = profile.sites.first(where: { $0.domain == host }),
+              row.scope == "tree", row.alias == nil, !profile.beforeLogin.contains(host) else { return false }
         let oldReceipt = paths.data.appendingPathComponent(StarterHTTPSAliases.oldRetiredTreeReceipt)
         let fm = FileManager.default
-        if row == legacy { return fm.fileExists(atPath:oldReceipt.path) ? .keep : .remove }
-        guard row.tcp == .any else { return .keep }
+        if row == legacy { return !fm.fileExists(atPath:oldReceipt.path) }
+        guard row.tcp == .any else { return false }
 
         let backup = paths.data.appendingPathComponent("previous-work-sites.json")
         func modified(_ url: URL) -> Date? {
@@ -1172,13 +1233,13 @@ extension BetaMenu {
         guard let migrated = modified(allPortsMarker), let saved = modified(workURL),
               let backedUp = modified(backup), backedUp <= saved, saved <= migrated,
               let bytes = try? Data(contentsOf:backup),
-              var before = try? JSONDecoder().decode(WorkProfile.self,from:bytes) else { return .ask }
-        if let prior = modified(oldReceipt), prior < migrated { return .keep }
-        guard before != profile else { return .ask }
+              var before = try? JSONDecoder().decode(WorkProfile.self,from:bytes) else { return true }
+        if let prior = modified(oldReceipt), prior < migrated { return false }
+        guard before != profile else { return true }
         let original = before.sites.first { $0.domain == host }
         before.defaultToAnyTCP()
-        guard before == profile else { return .ask }
-        return original == legacy ? .remove : .keep
+        guard before == profile else { return true }
+        return original == legacy
     }
 
     // Keep the receipt independent of app version so later updates respect manual edits.
@@ -1250,22 +1311,14 @@ extension BetaMenu {
             let desktop = Provisioning.enrollmentDesktop(status:status,resources:resources,paths:paths,profile:candidate)
             if let retired {
                 let protectsDesktop = desktop == retired || desktop.hasSuffix("." + retired)
-                let decision: StarterRouteDecision = candidate.sites.count > 1 && !protectsDesktop
-                    ? retirementDecision(host:retired,profile:profile) : .keep
-                if decision != .ask || connectAfterward {
-                    var remove = decision == .remove
-                    if decision == .ask {
-                        applyingBundledRule = true
-                        remove = chooseSystemRoute(retired)
-                        applyingBundledRule = false
-                    }
-                    if remove { candidate.sites.removeAll { $0.domain == retired } }
-                    if !needsDesktop && candidate == profile && receipts.isEmpty {
-                        try Data("applied\n".utf8).write(to:retirementReceipt,options:.atomic)
-                        return false
-                    }
-                    receipts.append(retirementReceipt)
+                if candidate.sites.count > 1 && !protectsDesktop && shouldRetireStarterRoute(host:retired,profile:profile) {
+                    candidate.sites.removeAll { $0.domain == retired }
                 }
+                if !needsDesktop && candidate == profile && receipts.isEmpty {
+                    try Data("applied\n".utf8).write(to:retirementReceipt,options:.atomic)
+                    return false
+                }
+                receipts.append(retirementReceipt)
             }
             guard needsDesktop || !receipts.isEmpty else {return false}
             func markApplied() throws {

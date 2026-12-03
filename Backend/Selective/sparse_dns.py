@@ -1,5 +1,5 @@
 """Root local DNS frontend: exact host routes before each fake DNS response.
-No external DNS socket is used. Unknown names never reach another resolver.
+Only explicitly selected system-route names can use the configured macOS DNS servers.
 Used only by the bounded laboratory supervisor.
 """
 import asyncio
@@ -23,12 +23,14 @@ def decode_name(buf,pos):
         labels.append(buf[pos:pos+n].decode('ascii'));pos+=n
 
 def allowed(name,policy):
-    return (name not in policy['beforeLogin'] and any(
+    return (name not in policy['beforeLogin'] and name not in policy.get('systemRouteHosts', []) and any(
         name==r['domain'] or (r['scope']=='tree' and name.endswith('.'+r['domain'])) for r in policy['sites']))
 
 async def serve(policy,stage,stop,route_installer=None,*,ready=None):
+    from system_route_dns import SystemRouteDNS
     routes=set();lock=asyncio.Lock()
     cfg=json.loads((stage/'trial-input.json').read_text())
+    system_dns = SystemRouteDNS({cfg['dns_port'], cfg.get('dns_backend_port', 53542)})
     stable=cfg.get('mode')=='stable-map'
     pools=[ipaddress.ip_network('198.18.75.0/24' if stable else '198.18.74.0/24'),
            ipaddress.ip_network('fdc7:7652:9a10:75::/120' if stable else 'fdc7:7652:9a10:74::/120')]
@@ -38,6 +40,16 @@ async def serve(policy,stage,stop,route_installer=None,*,ready=None):
         name,pos=decode_name(packet,12);kind,cls=struct.unpack('!HH',packet[pos:pos+4]);end=pos+4
         log.write(json.dumps(dict(time=time.time(),name=name,type=kind,event='query'))+'\n')
         aliases = {r['alias']: r['domain'] for r in policy['sites'] if r.get('alias')}
+        canonical = aliases.get(name, name)
+        if cls == 1 and canonical in policy.get('systemRouteHosts', []):
+            try:
+                code, records = await asyncio.wait_for(system_dns.lookup(canonical, kind, decode_name), 7)
+            except (OSError, ValueError, asyncio.TimeoutError):
+                code, records = 2, []
+            # These are real addresses. They must never acquire a synthetic utun route.
+            header = struct.pack('!6H', ident, 0x8080 | (flags & 0x0100) | code, 1, len(records), 0, 0)
+            answers = [b'\xc0\x0c' + struct.pack('!HHIH', kind, 1, ttl, len(addr)) + addr for ttl, addr in records]
+            return header + packet[12:end] + b''.join(answers)
         if not allowed(aliases.get(name, name),policy) or cls!=1:
             return struct.pack('!6H',ident,0x8183,1,0,0,0)+packet[12:end]
         # TCP loopback to the local synthetic DNS service. Never public DNS.

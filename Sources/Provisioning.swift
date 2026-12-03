@@ -44,8 +44,12 @@ enum Provisioning {
         }
     }
     static func enrollmentDesktop(status: [String:Any]?, resources: URL, paths: ProductPaths, profile: WorkProfile) -> String {
-        if let current = status?["approvedRDPHost"] as? String, Configuration.validHost(current), profile.work(current) { return current }
-        return defaultDesktop(resources:resources,paths:paths,profile:profile) ?? ""
+        // Preserve the enrolled desktop identity when its traffic uses macOS.
+        // Session policy separately decides whether to route the RDP connection.
+        var enrolled = profile
+        enrolled.systemRouteHosts = nil
+        if let current = status?["approvedRDPHost"] as? String, Configuration.validHost(current), enrolled.work(current) { return current }
+        return defaultDesktop(resources:resources,paths:paths,profile:enrolled) ?? ""
     }
     static func matchesEnrollment(_ status: [String:Any]?, _ expected: [String:Any]?) -> Bool {
         guard let rules = status?["tcpRules"] as? NSArray, let desktop = expected?["desktop"] as? String else { return false }

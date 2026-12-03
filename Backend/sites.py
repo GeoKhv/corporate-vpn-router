@@ -10,7 +10,12 @@ def validate(cfg):
     suffixes = cfg.get('searchDomains', [])
     if not isinstance(suffixes, list) or len(suffixes) > 12 or not all(hostname(s) for s in suffixes):
         raise ValueError('Укажите до 12 полных доменных суффиксов.')
-    if set(cfg) - {'searchDomains'} != {'version','sites','beforeLogin','ports'} or type(cfg['version']) is not int or cfg['version'] not in (1,2): raise ValueError('profile format')
+    direct = cfg.get('systemRouteHosts', [])
+    if not isinstance(direct, list) or len(direct) > 64 or not all(hostname(h) for h in direct) or len(set(direct)) != len(direct):
+        raise ValueError('systemRouteHosts')
+    if 'vdiWorkHost' in cfg and (not hostname(cfg['vdiWorkHost']) or cfg['vdiWorkHost'] in direct):
+        raise ValueError('vdiWorkHost')
+    if set(cfg) - {'searchDomains', 'systemRouteHosts', 'vdiWorkHost'} != {'version','sites','beforeLogin','ports'} or type(cfg['version']) is not int or cfg['version'] not in (1,2): raise ValueError('profile format')
     sites, before, ports = cfg['sites'], cfg['beforeLogin'], cfg['ports']
     if not isinstance(sites,list) or not 1 <= len(sites) <= 256 or not all(isinstance(r,dict) and {'domain','scope'} <= set(r) <= ({'domain','scope'} if cfg['version']==1 else {'domain','scope','tcp','alias'}) and hostname(r['domain']) and r['scope'] in ('exact','tree') for r in sites): raise ValueError('sites')
     if len({r['domain'] for r in sites}) != len(sites): raise ValueError('duplicate site')
@@ -36,7 +41,7 @@ def validate(cfg):
 
 def rdp_host_for_profile(cfg, host):
     """RDP is an extra port for one approved name inside the active work profile."""
-    if not hostname(host) or host in cfg['beforeLogin']:
+    if not hostname(host) or host in cfg['beforeLogin'] or host in cfg.get('systemRouteHosts', []):
         return None
     if any(row['domain'] == host or (row['scope'] == 'tree' and host.endswith('.' + row['domain']))
            for row in cfg['sites']):
@@ -46,7 +51,7 @@ def rdp_host_for_profile(cfg, host):
 
 def gate(cfg, rdp_host=None):
     validate(cfg)
-    tokens = ['!' + x for x in cfg['beforeLogin']] + [('=' if r['scope']=='exact' else '')+r['domain'] for r in cfg['sites']]
+    tokens = ['!' + x for x in cfg['beforeLogin'] + cfg.get('systemRouteHosts', [])] + [('=' if r['scope']=='exact' else '')+r['domain'] for r in cfg['sites']]
     ports = [str(port) for port in cfg['ports'] if not (rdp_host and port == 3389)]
     if cfg['version'] == 2:
         ports = ['@scoped'] + scoped_tokens(cfg)
@@ -55,7 +60,7 @@ def gate(cfg, rdp_host=None):
     return '|'+ '|'.join(tokens)+'|', '|'+ '|'.join(ports)+'|'
 
 def matched_rule(cfg, host):
-    if host in cfg['beforeLogin']:
+    if host in cfg['beforeLogin'] or host in cfg.get('systemRouteHosts', []):
         return None
     return max((row for row in cfg['sites'] if host == row['domain'] or
         (row['scope'] == 'tree' and host.endswith('.' + row['domain']))),
