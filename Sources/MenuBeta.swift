@@ -60,6 +60,14 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         return command("/usr/bin/osascript", ["-e", script], timeout: 120).code == 0
     }
     var applyingBundledRule = false
+    var chooseSystemRoute: (String) -> Bool = { host in
+        let alert = NSAlert()
+        alert.messageText = "Как подключаться к VDI?"
+        alert.informativeText = "Для \(host) сохранён маршрут через рабочий VPN. Стандартный профиль Horizon использует обычное подключение macOS. Выберите маршрут для этого адреса."
+        alert.addButton(withTitle:"Использовать маршрут macOS")
+        alert.addButton(withTitle:"Оставить через Router")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
     var checkTCPMigrationOnLaunch = false
     var connectionPhase = ConnectionPhase.idle
     var connectionFailure: String?, connectionFailureCode: String?, connectionNotice: String?

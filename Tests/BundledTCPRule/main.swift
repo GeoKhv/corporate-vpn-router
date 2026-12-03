@@ -86,6 +86,8 @@ func run() throws {
         try! reply(object["rules"]!)
         return nil
     }
+    // This fixture isolates bundled rules. ResourceEditor exercises the all-TCP migration.
+    try JSONFile.write(true,to:menu.allPortsMarker)
     func connect() { menu.loginDraft.stringValue="fixture-user";menu.connect() }
     connect()
     waitFor("cancel ends attempt") { menu.connectionPhase == .failed && !menu.applyingBundledRule }
@@ -216,6 +218,40 @@ func run() throws {
             old.sites[old.sites.count-1].tcp = .selected([8443])
             try JSONFile.write(old,to:menu.workURL)
             require(!menu.applyBundledRuleIfNeeded(connectAfterward:false) && menu.storedWork()==old && fm.fileExists(atPath:marker.path),"custom rule retained")
+            // 0.3.47 widened the legacy row first and incorrectly recorded v1 completion.
+            let previous = paths.data.appendingPathComponent("previous-work-sites.json")
+            let v1 = paths.data.appendingPathComponent(StarterHTTPSAliases.oldRetiredTreeReceipt)
+            old.sites[old.sites.count-1] = legacy
+            var widened = old
+            widened.defaultToAnyTCP()
+            try JSONFile.write(old,to:previous)
+            try JSONFile.write(widened,to:menu.workURL)
+            try JSONFile.write(true,to:menu.allPortsMarker)
+            try JSONFile.write(true,to:v1)
+            try fm.removeItem(at:marker)
+            try reply((try JSONSerialization.jsonObject(with:widened.enrollment(desktop:desktop)) as! [String:Any])["rules"]!)
+            require(menu.retirementDecision(host:retired,profile:widened) == .remove,"recognizes widened starter despite v1 receipt")
+            require(menu.applyBundledRuleIfNeeded(connectAfterward:false),"0.3.47 repair starts")
+            waitFor("repair commits and records v2"){!menu.applyingBundledRule && fm.fileExists(atPath:marker.path)}
+            var repaired = widened
+            repaired.sites.removeAll { $0.domain == retired }
+            require(menu.storedWork() == repaired,"only affected row changes")
+            require(try JSONDecoder().decode(WorkProfile.self,from:Data(contentsOf:previous)) == widened,"previous profile supports rollback")
+
+            try fm.removeItem(at:marker)
+            try fm.removeItem(at:previous)
+            try JSONFile.write(widened,to:menu.workURL)
+            var decisions = 0
+            menu.chooseSystemRoute = { host in
+                require(host == retired,"confirm only configured starter host")
+                decisions += 1
+                return false
+            }
+            require(!menu.applyBundledRuleIfNeeded(connectAfterward:false) && !fm.fileExists(atPath:marker.path),"defer ambiguous rule until connect")
+            require(!menu.applyBundledRuleIfNeeded(connectAfterward:true) && decisions == 1,"ask at connection")
+            require(menu.storedWork() == widened && fm.fileExists(atPath:marker.path),"remember custom route")
+            require(!menu.applyBundledRuleIfNeeded(connectAfterward:true) && decisions == 1,"respect user decision on later connects")
+            print("PASS 0.3.47 repair, backup, ambiguous profile, user choice and one-time receipt")
             print("PASS starter tree retirement, cancel, retry, custom ports and manual re-addition")
         }
         print("PASS starter alias migration with prior receipts, cancelled approval, retry, conflict and manual removal")

@@ -2,7 +2,9 @@
 
 Corporate VPN Router направляет выбранные рабочие адреса через Check Point на Mac. Остальной трафик идёт по обычному маршруту macOS, в том числе через личный VPN. Правила действуют в браузерах, SSH-клиентах, Lens и других приложениях, которые подключаются по DNS-имени и TCP.
 
-## Скачать 0.3.47
+## Скачать 0.3.48
+
+В 0.3.48 RED исправляет маршрут внешнего сервера Horizon у обновлявшихся пользователей. Если при подключении Router предложит выбор, для стандартного профиля нажмите **«Использовать маршрут macOS»**.
 
 Для рабочих адресов по умолчанию доступны все исходящие TCP-порты. При первом запуске после обновления Router один раз обновляет сохранённые правила. Если macOS запросит разрешение помощника, подтвердите его. В «Доступах» можно ограничить порты вручную. Последующие обновления сохраняют эти ограничения. При вставке нескольких портов для одного имени редактор объединяет их в одном правиле с тем же охватом.
 
@@ -12,10 +14,10 @@ Corporate VPN Router направляет выбранные рабочие ад
 
 | Сборка | Для кого |
 | --- | --- |
-| **[WHITE · чистая ↓](https://github.com/GeoKhv/corporate-vpn-router/releases/download/v0.3.47/Corporate-VPN-Router-0.3.47-CLEAN-macOS-arm64.zip)** | Вы сами добавляете рабочие адреса и используете настроенный в официальном Check Point шлюз. В ZIP нет готового профиля, закреплённых сертификатов организации или рабочего списка. [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/v0.3.47/Corporate-VPN-Router-0.3.47-CLEAN-macOS-arm64.zip.sha256) |
-| **[RED · рабочая ↓](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.47/Corporate-VPN-Router-0.3.47-STARTER-work-sites-macOS-arm64.zip)** | Стартовый комплект с готовыми рабочими сайтами, включая Superset и «Метрику», и проверенными параметрами подключения. [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.47/Corporate-VPN-Router-0.3.47-STARTER-work-sites-macOS-arm64.zip.sha256) |
+| **[WHITE · чистая ↓](https://github.com/GeoKhv/corporate-vpn-router/releases/download/v0.3.48/Corporate-VPN-Router-0.3.48-CLEAN-macOS-arm64.zip)** | Вы сами добавляете рабочие адреса и используете настроенный в официальном Check Point шлюз. В ZIP нет готового профиля, закреплённых сертификатов организации или рабочего списка. [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/v0.3.48/Corporate-VPN-Router-0.3.48-CLEAN-macOS-arm64.zip.sha256) |
+| **[RED · рабочая ↓](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.48/Corporate-VPN-Router-0.3.48-STARTER-work-sites-macOS-arm64.zip)** | Стартовый комплект с готовыми рабочими сайтами, включая Superset и «Метрику», и проверенными параметрами подключения. [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.48/Corporate-VPN-Router-0.3.48-STARTER-work-sites-macOS-arm64.zip.sha256) |
 
-Если Router сообщает о двух установках, откройте приложение из ZIP версии 0.3.47 и нажмите **«Обновить и открыть»**. В окне указана папка обновляемой копии.
+Если Router сообщает о двух установках, откройте приложение из ZIP версии 0.3.48 и нажмите **«Обновить и открыть»**. В окне указана папка обновляемой копии.
 
 Если 0.3.34 или 0.3.35 сообщает об ошибке подготовки обновления, завершите отключённый Router, распакуйте ZIP своей редакции и откройте приложение из архива. Штатный Check Point может продолжать работу.
 

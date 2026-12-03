@@ -1022,11 +1022,14 @@ extension BetaMenu {
 }
 
 #if CVR_SELECTIVE_TUN && CVR_UPDATES
+enum StarterRouteDecision { case keep, remove, ask }
+
 struct StarterHTTPSAliases: Decodable {
     static let filename = "StarterHTTPSAliases.json"
     static let receipt = "starter-https-aliases-v1.applied"
     static let httpEntryReceipt = "starter-http-entry-v1.applied"
-    static let retiredTreeReceipt = "starter-retired-tree-v1.applied"
+    static let oldRetiredTreeReceipt = "starter-retired-tree-v1.applied"
+    static let retiredTreeReceipt = "starter-retired-tree-v2.applied"
     let retiredTreeHost: String?
     let hosts: [String]
     let httpEntryHost: String?
@@ -1151,6 +1154,33 @@ extension BetaMenu {
         }
     }
 
+    // A previous save and the TCP migration receipt let us distinguish an upgraded
+    // starter row from a custom rule that happens to allow all ports.
+    func retirementDecision(host: String, profile: WorkProfile) -> StarterRouteDecision {
+        let legacy = WorkSite(domain:host,scope:"tree")
+        guard let row = profile.sites.first(where: { $0.domain == host }),
+              row.scope == "tree", row.alias == nil, !profile.beforeLogin.contains(host) else { return .keep }
+        let oldReceipt = paths.data.appendingPathComponent(StarterHTTPSAliases.oldRetiredTreeReceipt)
+        let fm = FileManager.default
+        if row == legacy { return fm.fileExists(atPath:oldReceipt.path) ? .keep : .remove }
+        guard row.tcp == .any else { return .keep }
+
+        let backup = paths.data.appendingPathComponent("previous-work-sites.json")
+        func modified(_ url: URL) -> Date? {
+            try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+        }
+        guard let migrated = modified(allPortsMarker), let saved = modified(workURL),
+              let backedUp = modified(backup), backedUp <= saved, saved <= migrated,
+              let bytes = try? Data(contentsOf:backup),
+              var before = try? JSONDecoder().decode(WorkProfile.self,from:bytes) else { return .ask }
+        if let prior = modified(oldReceipt), prior < migrated { return .keep }
+        guard before != profile else { return .ask }
+        let original = before.sites.first { $0.domain == host }
+        before.defaultToAnyTCP()
+        guard before == profile else { return .ask }
+        return original == legacy ? .remove : .keep
+    }
+
     // Keep the receipt independent of app version so later updates respect manual edits.
     func applyBundledRuleIfNeeded(connectAfterward: Bool) -> Bool {
         let resource = resources.appendingPathComponent("BundledTCPRule.json")
@@ -1159,7 +1189,8 @@ extension BetaMenu {
         let fm = FileManager.default
         let starterAliases = resources.appendingPathComponent(StarterHTTPSAliases.filename)
         let starterReceipt = paths.data.appendingPathComponent(StarterHTTPSAliases.receipt)
-        guard !applyingBundledRule, engine == nil, !selective.busy,
+        guard !applyingBundledRule, engine == nil, !selective.busy, !sitesPanel.applying,
+              !fm.fileExists(atPath:pendingURL.path),
               selective.helperAvailability.canConnect || selective.helperAvailability.needsInstallation,
               fm.fileExists(atPath:resource.path), fm.fileExists(atPath:workURL.path) else { return false }
         do {
@@ -1218,15 +1249,23 @@ extension BetaMenu {
             let status = SelectiveRouter.helperReply(resources:resources)
             let desktop = Provisioning.enrollmentDesktop(status:status,resources:resources,paths:paths,profile:candidate)
             if let retired {
-                let legacy = WorkSite(domain:retired,scope:"tree")
-                if candidate.sites.count > 1 && !(desktop == retired || desktop.hasSuffix("." + retired)) {
-                    candidate.sites.removeAll { $0 == legacy }
+                let protectsDesktop = desktop == retired || desktop.hasSuffix("." + retired)
+                let decision: StarterRouteDecision = candidate.sites.count > 1 && !protectsDesktop
+                    ? retirementDecision(host:retired,profile:profile) : .keep
+                if decision != .ask || connectAfterward {
+                    var remove = decision == .remove
+                    if decision == .ask {
+                        applyingBundledRule = true
+                        remove = chooseSystemRoute(retired)
+                        applyingBundledRule = false
+                    }
+                    if remove { candidate.sites.removeAll { $0.domain == retired } }
+                    if !needsDesktop && candidate == profile && receipts.isEmpty {
+                        try Data("applied\n".utf8).write(to:retirementReceipt,options:.atomic)
+                        return false
+                    }
+                    receipts.append(retirementReceipt)
                 }
-                if !needsDesktop && candidate == profile && receipts.isEmpty {
-                    try Data("applied\n".utf8).write(to:retirementReceipt,options:.atomic)
-                    return false
-                }
-                receipts.append(retirementReceipt)
             }
             guard needsDesktop || !receipts.isEmpty else {return false}
             func markApplied() throws {

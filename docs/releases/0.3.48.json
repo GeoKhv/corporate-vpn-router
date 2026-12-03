@@ -1,0 +1,14 @@
+{
+  "version": "0.3.48",
+  "build": 3048,
+  "minimumSystemVersion": "26.0",
+  "architecture": "arm64",
+  "assets": {
+    "Corporate-VPN-Router-0.3.48-STARTER-work-sites-macOS-arm64.zip": "9e0e39c400bcbeb9c3a5305816cac1ad5a0bc3eb59b26ecdfd4968e0d0ffc350",
+    "Corporate-VPN-Router-0.3.48-CLEAN-macOS-arm64.zip": "9e99a047941818112fcee341cd2d18611b0043c5550674b0093c3fc86120499c"
+  },
+  "appcasts": {
+    "RED": "https://github.com/GeoKhv/corporate-vpn-router/releases/download/update-channel/appcast.xml",
+    "WHITE": "https://github.com/GeoKhv/corporate-vpn-router/releases/download/update-channel-white/appcast.xml"
+  }
+}
