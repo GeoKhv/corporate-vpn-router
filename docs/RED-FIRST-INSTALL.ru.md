@@ -1,8 +1,8 @@
 # Corporate VPN Router RED — установка с нуля на Mac
 
-Инструкция для коллег, которые впервые устанавливают RED. Актуальная сборка на 3 декабря 2026 года — **0.3.49 RED**. Рабочие адреса уже включены в комплект: вручную собирать список сайтов не нужно.
+Инструкция для коллег, которые впервые устанавливают RED. Актуальная сборка на 3 декабря 2026 года — **0.3.50 RED**. Рабочие адреса уже включены в комплект: вручную собирать список сайтов не нужно.
 
-[**Скачать RED — ZIP для Mac**](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.49/Corporate-VPN-Router-0.3.49-STARTER-work-sites-macOS-arm64.zip) · [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.49/Corporate-VPN-Router-0.3.49-STARTER-work-sites-macOS-arm64.zip.sha256) · [Страница проекта и новые версии](../README.md)
+[**Скачать RED — ZIP для Mac**](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.50/Corporate-VPN-Router-0.3.50-STARTER-work-sites-macOS-arm64.zip) · [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.50/Corporate-VPN-Router-0.3.50-STARTER-work-sites-macOS-arm64.zip.sha256) · [Страница проекта и новые версии](../README.md)
 
 ## 1. Перед установкой
 
@@ -13,7 +13,7 @@
 
 ## 2. Скачайте ZIP и откройте приложение
 
-1. Откройте ссылку [«Скачать RED — ZIP для Mac»](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.49/Corporate-VPN-Router-0.3.49-STARTER-work-sites-macOS-arm64.zip) в браузере.
+1. Откройте ссылку [«Скачать RED — ZIP для Mac»](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.50/Corporate-VPN-Router-0.3.50-STARTER-work-sites-macOS-arm64.zip) в браузере.
 2. В Finder откройте «Загрузки» (Downloads). Дважды щёлкните по ZIP, если браузер ещё не распаковал его.
 3. Откройте распакованное приложение Corporate VPN Router двойным щелчком. Переносить его в «Программы» (Applications) вручную необязательно: при запуске из «Загрузок» Router предложит установку сам. Если уже перенесли в Applications, откройте его там.
 

@@ -250,16 +250,22 @@ func run() throws {
             var chosen = widened
             try chosen.setDesktopRoute(host:retired,throughVPN:true,isVDI:true)
             require(!menu.shouldRetireStarterRoute(host:retired,profile:chosen),"honor explicit VDI VPN selection")
+            let internalBroker = "saved-broker." + suffix
+            let preferences = root.appendingPathComponent("Library/Preferences")
+            try fm.createDirectory(at:preferences,withIntermediateDirectories:true)
+            let prefs = ["broker-history":["https://" + internalBroker, "https://" + retired]]
+            try PropertyListSerialization.data(fromPropertyList:prefs,format:.binary,options:0)
+                .write(to:preferences.appendingPathComponent("com.vmware.horizon.plist"))
             menu.settings()
             let panel = menu.sitesPanel
-            require(panel.vdiHost == retired && panel.purmsHost == desktop, "RED controls target the signed VDI and enrolled desktop")
+            require(Set(panel.vdiHosts) == Set([retired,internalBroker]) && panel.vdiHost == retired && panel.purmsHost == desktop, "RED controls target the signed VDI and enrolled desktop")
             require(panel.vdiRoute.selectedSegment == 0 && panel.purmsRoute.selectedSegment == 1, "VDI uses macOS and PURMS uses VPN by default")
             func selectRoute(_ control: NSSegmentedControl, _ index: Int) {
                 control.selectedSegment = index
                 require(control.sendAction(control.action,to:control.target), "route selector action is connected")
             }
             selectRoute(panel.vdiRoute, 1)
-            require(panel.draft.work(retired) && panel.draft.work(desktop), "both through VPN")
+            require(panel.draft.work(retired) && panel.draft.work(internalBroker) && panel.draft.work(desktop), "all saved VDI servers and PURMS through VPN")
             selectRoute(panel.purmsRoute, 0)
             require(panel.draft.work(retired) && !panel.draft.work(desktop) && panel.draft.work("other." + suffix), "opposite routes preserve wildcard siblings")
             menu.savePolicy()

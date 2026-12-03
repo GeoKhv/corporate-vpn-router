@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from policy_control import bind_control, SOCKS_CONTROL
 from sites import approved, gate
+from horizon_routes import saved_brokers
 
 
 def main():
@@ -46,7 +47,8 @@ def main():
         nonlocal child, current, previous_bytes, approved_status
         try:
             content = policy.read_bytes()
-            if content == previous_bytes and child is not None:
+            snapshot = (content, saved_brokers())
+            if snapshot == previous_bytes and child is not None:
                 return True
             cfg = json.loads(content)
             if cfg.get('version') == 2 or approved_status is not None:
@@ -57,7 +59,7 @@ def main():
                 if not approved(cfg, approved_status):
                     raise ValueError('Unapproved TCP rules')
             new = gate(cfg, os.environ.get('CVR_RDP_HOST'))
-            previous_bytes = content
+            previous_bytes = snapshot
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
             stop_child()
             current = None

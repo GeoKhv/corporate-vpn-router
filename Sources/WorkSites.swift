@@ -30,6 +30,7 @@ struct WorkProfile: Codable, Equatable {
     var ports = [443]
     var systemRouteHosts: [String]?
     var vdiWorkHost: String?
+    var vdiAddedSites: [String]?
     mutating func defaultToAnyTCP() {
         guard !sites.isEmpty else { return }
         version = 2
@@ -182,6 +183,7 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let vdiRoute = NSSegmentedControl(labels:["macOS","Рабочий VPN"],trackingMode:.selectOne,target:nil,action:nil)
     let purmsRoute = NSSegmentedControl(labels:["macOS","Рабочий VPN"],trackingMode:.selectOne,target:nil,action:nil)
     var vdiHost: String?
+    var vdiHosts = [String]()
     var purmsHost: String?
     var editing: Int?
     var applying = false
@@ -243,6 +245,29 @@ extension WorkProfile {
             systemRouteHosts = direct.sorted()
         }
         if isVDI { vdiWorkHost = throughVPN ? host : nil }
+    }
+
+    mutating func setVDIRoutes(hosts: [String], anchor: String, throughVPN: Bool) throws {
+        var next = self
+        let previous = Set(sites.map(\.domain))
+        let owned = Set(vdiAddedSites ?? [])
+        let targets = Set(hosts + [anchor])
+        let obsolete = throughVPN ? owned.subtracting(targets) : owned
+        let retained = next.sites.filter { !obsolete.contains($0.domain) || $0 != WorkSite(domain:$0.domain, scope:"exact", tcp:.any) }
+        // An enrolled profile must contain at least one rule. The system-route
+        // override still takes priority when the last remaining row is a broker.
+        if !retained.isEmpty { next.sites = retained }
+        let direct = (next.systemRouteHosts ?? []).filter { !targets.contains($0) }
+        next.systemRouteHosts = direct.isEmpty ? nil : direct
+        if throughVPN {
+            for host in targets.sorted() {
+                try next.setDesktopRoute(host:host, throughVPN:true, isVDI:true)
+            }
+        }
+        let added = owned.subtracting(obsolete).union(Set(next.sites.map(\.domain)).subtracting(previous))
+        next.vdiAddedSites = throughVPN ? added.sorted() : nil
+        next.vdiWorkHost = throughVPN ? anchor : nil
+        self = next
     }
 
     func matching(_ host: String) -> WorkSite? {
@@ -393,17 +418,8 @@ extension BetaMenu {
             let spacer=NSView();spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1),for:.horizontal)
             let bar=NSStackView(views:[p.more,spacer,p.stateLabel,p.cancelButton,p.saveButton]);bar.widthAnchor.constraint(equalToConstant:675).isActive=true
 #if CVR_SELECTIVE_TUN && CVR_UPDATES
-            if let aliases = try? StarterHTTPSAliases.load(resources.appendingPathComponent(StarterHTTPSAliases.filename)) {
-                p.vdiHost = aliases.retiredTreeHost
-                var profile = storedWork() ?? WorkProfile()
-                profile.systemRouteHosts = nil
-                let status = SelectiveRouter.helperReply(resources:resources)
-                let desktop = Provisioning.enrollmentDesktop(status:status,resources:resources,paths:paths,profile:profile)
-                p.purmsHost = desktop.isEmpty ? nil : desktop
-            }
-            for (label,control,host) in [("VDI · внешний сервер",p.vdiRoute,p.vdiHost),("ПУРМС",p.purmsRoute,p.purmsHost)] where host != nil {
+            for (label,control) in [("VDI · Horizon",p.vdiRoute),("ПУРМС",p.purmsRoute)] {
                 let caption = NSTextField(labelWithString:label)
-                control.toolTip = host
                 control.target = self
                 control.action = #selector(desktopRouteChanged(_:))
                 p.desktopRoutes.addArrangedSubview(caption)
@@ -423,6 +439,21 @@ extension BetaMenu {
         } else if !matchesStoredBase(p.base), p.draft == p.base, p.editing == nil {
             p.base=storedWork() ?? WorkProfile(); p.draft=p.base; loadDraft()
         }
+#if CVR_SELECTIVE_TUN && CVR_UPDATES
+        let status = SelectiveRouter.helperReply(resources:resources)
+        let desktop = Provisioning.enrollmentDesktop(status:status,resources:resources,paths:paths,profile:p.draft)
+        p.purmsHost = desktop.isEmpty ? nil : desktop
+        let starter = (try? StarterHTTPSAliases.load(resources.appendingPathComponent(StarterHTTPSAliases.filename)))?.retiredTreeHost
+        p.vdiHosts = horizonHosts(starter:starter, excluding:p.purmsHost)
+        p.vdiHost = starter ?? p.vdiHosts.first ?? p.draft.vdiWorkHost
+        for (index,available) in [p.vdiHost != nil,p.purmsHost != nil].enumerated() {
+            for view in p.desktopRoutes.arrangedSubviews.dropFirst(index * 2).prefix(2) { view.isHidden = !available }
+        }
+        p.desktopRoutes.isHidden = p.vdiHost == nil && p.purmsHost == nil
+        p.vdiRoute.toolTip = p.vdiHosts.joined(separator:"\n")
+        p.purmsRoute.toolTip = p.purmsHost
+        refreshState()
+#endif
         routeStatus()
         NSApp.activate(ignoringOtherApps:true);settingsWindow?.makeKeyAndOrderFront(nil)
     }
@@ -445,13 +476,25 @@ extension BetaMenu {
         if p.draft.searchDomains != p.base.searchDomains {n+=1}
         return n==0 && p.draft != p.base ? 1:n
     }
+    func horizonHosts(starter: String?, excluding desktop: String?) -> [String] {
+        let engine = resources.appendingPathComponent("Engine/horizon_routes.py")
+        let result = command(resources.appendingPathComponent("Runtime/bin/python3.13").path,
+                             ["-I","-B",engine.path,paths.home.path],timeout:3)
+        let saved = (try? JSONDecoder().decode([String].self,from:Data(result.output.utf8))) ?? []
+        return Set((saved + [starter].compactMap { $0 }).filter { $0 != desktop && Configuration.validHost($0) }).sorted()
+    }
+
     @objc func desktopRouteChanged(_ control: NSSegmentedControl) {
         let p = sitesPanel
         let isVDI = control === p.vdiRoute
         guard let host = isVDI ? p.vdiHost : p.purmsHost else { return }
         readLogin()
         do {
-            try p.draft.setDesktopRoute(host:host,throughVPN:control.selectedSegment == 1,isVDI:isVDI)
+            if isVDI {
+                try p.draft.setVDIRoutes(hosts:p.vdiHosts,anchor:host,throughVPN:control.selectedSegment == 1)
+            } else {
+                try p.draft.setDesktopRoute(host:host,throughVPN:control.selectedSegment == 1,isVDI:false)
+            }
             changedDraft()
         } catch { refreshState(); settingsNote.stringValue = error.localizedDescription }
     }
@@ -459,7 +502,7 @@ extension BetaMenu {
     func refreshState() {
         let p=sitesPanel,n=changeCount()
         for (control,host) in [(p.vdiRoute,p.vdiHost),(p.purmsRoute,p.purmsHost)] {
-            if let host { control.selectedSegment = p.draft.work(host) ? 1 : 0 }
+            if let host { control.selectedSegment = (control === p.vdiRoute ? p.draft.vdiWorkHost != nil : p.draft.work(host)) ? 1 : 0 }
             control.isEnabled = !p.applying && p.editing == nil
         }
         let queued=queuedProfile(for:p.base)
@@ -576,7 +619,7 @@ extension BetaMenu {
             readLogin()
             let old=sitesPanel.draft
             if let portable=try? JSONDecoder().decode(PortableRules.self,from:data), portable.kind=="work-rules" {
-                sitesPanel.draft=WorkProfile(version:2,sites:portable.sites,beforeLogin:old.beforeLogin,searchDomains:portable.searchDomains.isEmpty ? nil:portable.searchDomains,ports:portable.ports,systemRouteHosts:old.systemRouteHosts,vdiWorkHost:old.vdiWorkHost)
+                sitesPanel.draft=WorkProfile(version:2,sites:portable.sites,beforeLogin:old.beforeLogin,searchDomains:portable.searchDomains.isEmpty ? nil:portable.searchDomains,ports:portable.ports,systemRouteHosts:old.systemRouteHosts,vdiWorkHost:old.vdiWorkHost,vdiAddedSites:old.vdiAddedSites)
                 changedDraft();return
             }
             if let rule = try? JSONDecoder().decode(SharedTCPRule.self, from:data) {

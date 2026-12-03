@@ -56,6 +56,24 @@ extension BetaMenu {
             return
         }
         if applyBundledRuleIfNeeded(connectAfterward:true) { return }
+        if let profile = storedWork(), let anchor = profile.vdiWorkHost {
+            let status = SelectiveRouter.helperReply(resources:resources)
+            let desktop = Provisioning.enrollmentDesktop(status:status,resources:resources,paths:paths,profile:profile)
+            let hosts = horizonHosts(starter:anchor,excluding:desktop)
+            do {
+                var next = profile
+                try next.setVDIRoutes(hosts:hosts,anchor:anchor,throughVPN:true)
+                if next != profile {
+                    try JSONFile.write(PendingWork(base:profile,profile:next),to:pendingURL)
+                    connectionPhase = .idle
+                    applyPending(connectAfter:true)
+                    return
+                }
+            } catch {
+                failConnection(error.localizedDescription, code:"VDI_ROUTE_SETTINGS")
+                return
+            }
+        }
         #endif
         if !selective.helperAvailability.canConnect {
             failConnection(selective.helperAvailability.explanation,

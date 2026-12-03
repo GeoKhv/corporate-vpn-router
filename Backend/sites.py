@@ -1,10 +1,18 @@
 """Private, versioned routing policy shared by the HTTP router and SOCKS gate."""
 import re
+from horizon_routes import saved_brokers
 
 LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 def hostname(s):
     if not isinstance(s,str) or not (1 <= len(s) <= 253) or '.' not in s or s.split('.')[-1].isdigit() or s.endswith(('.onion','.localhost','.local')): return False
     return all(LABEL.fullmatch(x) for x in s.split('.'))
+
+def system_hosts(cfg, *, refresh=False):
+    direct = set(cfg.get('systemRouteHosts', []))
+    if not cfg.get('vdiWorkHost'):
+        direct.update(saved_brokers(refresh))
+    return direct
+
 
 def validate(cfg):
     suffixes = cfg.get('searchDomains', [])
@@ -15,7 +23,10 @@ def validate(cfg):
         raise ValueError('systemRouteHosts')
     if 'vdiWorkHost' in cfg and (not hostname(cfg['vdiWorkHost']) or cfg['vdiWorkHost'] in direct):
         raise ValueError('vdiWorkHost')
-    if set(cfg) - {'searchDomains', 'systemRouteHosts', 'vdiWorkHost'} != {'version','sites','beforeLogin','ports'} or type(cfg['version']) is not int or cfg['version'] not in (1,2): raise ValueError('profile format')
+    added = cfg.get('vdiAddedSites', [])
+    if not isinstance(added, list) or len(added) > 256 or not all(hostname(h) for h in added):
+        raise ValueError('vdiAddedSites')
+    if set(cfg) - {'searchDomains', 'systemRouteHosts', 'vdiWorkHost', 'vdiAddedSites'} != {'version','sites','beforeLogin','ports'} or type(cfg['version']) is not int or cfg['version'] not in (1,2): raise ValueError('profile format')
     sites, before, ports = cfg['sites'], cfg['beforeLogin'], cfg['ports']
     if not isinstance(sites,list) or not 1 <= len(sites) <= 256 or not all(isinstance(r,dict) and {'domain','scope'} <= set(r) <= ({'domain','scope'} if cfg['version']==1 else {'domain','scope','tcp','alias'}) and hostname(r['domain']) and r['scope'] in ('exact','tree') for r in sites): raise ValueError('sites')
     if len({r['domain'] for r in sites}) != len(sites): raise ValueError('duplicate site')
@@ -41,7 +52,7 @@ def validate(cfg):
 
 def rdp_host_for_profile(cfg, host):
     """RDP is an extra port for one approved name inside the active work profile."""
-    if not hostname(host) or host in cfg['beforeLogin'] or host in cfg.get('systemRouteHosts', []):
+    if not hostname(host) or host in cfg['beforeLogin'] or host in system_hosts(cfg):
         return None
     if any(row['domain'] == host or (row['scope'] == 'tree' and host.endswith('.' + row['domain']))
            for row in cfg['sites']):
@@ -51,7 +62,9 @@ def rdp_host_for_profile(cfg, host):
 
 def gate(cfg, rdp_host=None):
     validate(cfg)
-    tokens = ['!' + x for x in cfg['beforeLogin'] + cfg.get('systemRouteHosts', [])] + [('=' if r['scope']=='exact' else '')+r['domain'] for r in cfg['sites']]
+    excluded = [h for h in system_hosts(cfg) if any(h == row['domain'] or
+                (row['scope'] == 'tree' and h.endswith('.' + row['domain'])) for row in cfg['sites'])]
+    tokens = ['!' + x for x in cfg['beforeLogin'] + sorted(excluded)] + [('=' if r['scope']=='exact' else '')+r['domain'] for r in cfg['sites']]
     ports = [str(port) for port in cfg['ports'] if not (rdp_host and port == 3389)]
     if cfg['version'] == 2:
         ports = ['@scoped'] + scoped_tokens(cfg)
@@ -60,7 +73,7 @@ def gate(cfg, rdp_host=None):
     return '|'+ '|'.join(tokens)+'|', '|'+ '|'.join(ports)+'|'
 
 def matched_rule(cfg, host):
-    if host in cfg['beforeLogin'] or host in cfg.get('systemRouteHosts', []):
+    if host in cfg['beforeLogin'] or host in system_hosts(cfg):
         return None
     return max((row for row in cfg['sites'] if host == row['domain'] or
         (row['scope'] == 'tree' and host.endswith('.' + row['domain']))),

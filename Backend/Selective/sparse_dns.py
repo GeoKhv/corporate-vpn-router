@@ -8,6 +8,7 @@ import json
 import struct
 import subprocess
 import time
+from sites import system_hosts
 
 def decode_name(buf,pos):
     labels=[];end=None;seen=set()
@@ -23,7 +24,7 @@ def decode_name(buf,pos):
         labels.append(buf[pos:pos+n].decode('ascii'));pos+=n
 
 def allowed(name,policy):
-    return (name not in policy['beforeLogin'] and name not in policy.get('systemRouteHosts', []) and any(
+    return (name not in policy['beforeLogin'] and name not in system_hosts(policy) and any(
         name==r['domain'] or (r['scope']=='tree' and name.endswith('.'+r['domain'])) for r in policy['sites']))
 
 async def serve(policy,stage,stop,route_installer=None,*,ready=None):
@@ -41,9 +42,11 @@ async def serve(policy,stage,stop,route_installer=None,*,ready=None):
         log.write(json.dumps(dict(time=time.time(),name=name,type=kind,event='query'))+'\n')
         aliases = {r['alias']: r['domain'] for r in policy['sites'] if r.get('alias')}
         canonical = aliases.get(name, name)
-        if cls == 1 and canonical in policy.get('systemRouteHosts', []):
+        if cls == 1 and canonical in system_hosts(policy, refresh=True):
             try:
                 code, records = await asyncio.wait_for(system_dns.lookup(canonical, kind, decode_name), 7)
+                if any(any(ipaddress.ip_address(raw) in pool for pool in pools) for _, raw in records):
+                    code, records = 2, []
             except (OSError, ValueError, asyncio.TimeoutError):
                 code, records = 2, []
             # These are real addresses. They must never acquire a synthetic utun route.

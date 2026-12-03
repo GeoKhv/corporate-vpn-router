@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sites import validate, allowed_tcp
+from sites import system_hosts, validate, allowed_tcp
 from policy_control import bind_control, HTTP_CONTROL, SOCKS_CONTROL
 
 DATA = Path.home() / 'Library/Application Support/Corporate VPN Router'
@@ -42,7 +42,7 @@ def authority(value, default=None):
 
 
 def is_work(cfg, host):
-    return host not in cfg['beforeLogin'] and host not in cfg.get('systemRouteHosts', []) and any(
+    return host not in cfg['beforeLogin'] and host not in system_hosts(cfg) and any(
         host == row['domain'] or (row['scope'] == 'tree' and host.endswith('.' + row['domain']))
         for row in cfg['sites'])
 

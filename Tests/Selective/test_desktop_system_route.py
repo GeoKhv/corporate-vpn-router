@@ -2,6 +2,8 @@
 import asyncio
 import ipaddress
 import json
+import os
+import plistlib
 from pathlib import Path
 import socket
 import struct
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 engine = Path(sys.argv[1]).resolve()
 sys.path[:0] = [str(engine), str(engine/'Selective')]
+import horizon_routes
 import http_router
 import sparse_dns
 import system_route_dns
@@ -65,6 +68,22 @@ resolver #1
 
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
+        internal = 'saved-broker.office.example'
+        prefs = path / 'Library/Preferences'
+        prefs.mkdir(parents=True)
+        (prefs/'com.vmware.horizon.plist').write_bytes(plistlib.dumps({
+            'defaultBroker':'https://' + broker, 'broker-history':['https://' + internal + ':443',
+                'https://user:password@ignored.example', 'https://192.0.2.9'],
+            'trustedServers':['https://unrelated.example']}))
+        assert horizon_routes.read_brokers(path) == {broker, internal}
+        previous = policy.copy()
+        del policy['vdiWorkHost']
+        with patch.dict(os.environ, HOME=tmp):
+            assert not allowed_tcp(policy, internal, 8443) and not http_router.is_work(policy, broker)
+            assert not sparse_dns.allowed(internal, policy) and '!' + internal in gate(policy)[0]
+            assert allowed_tcp(policy, other, 3389, other)
+            assert allowed_tcp(previous, internal, 8443) and allowed_tcp(previous, broker, 443)
+
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0))
             front = sock.getsockname()[1]
@@ -72,7 +91,7 @@ resolver #1
         dns = system_route_dns.SystemRouteDNS({front,53542})
         dns.config, dns.expires = native_config(front), float('inf')
         assert system_route_dns.resolvers(dns.config,host,dns.router_ports) == [(ipaddress.ip_address('127.0.0.1'),upstream_port,0)]
-        with patch.object(system_route_dns,'SystemRouteDNS',return_value=dns):
+        with patch.dict(os.environ, HOME=tmp), patch.object(system_route_dns,'SystemRouteDNS',return_value=dns):
             task = asyncio.create_task(sparse_dns.serve(policy,path,stop.is_set,route_installer=route))
             try:
                 for _ in range(100):
@@ -90,6 +109,19 @@ resolver #1
                     await writer.drain()
                     size = struct.unpack('!H',await reader.readexactly(2))[0]
                     return await asyncio.wait_for(reader.readexactly(size),4)
+                logs = path / 'Library/Logs/VMware'
+                logs.mkdir(parents=True)
+                gateway = 'display.office.example'
+                (logs/'vmware-mks-123.log').write_bytes(
+                    ('now In(05) main SOCKET connect to https://' + gateway + ':8443/session?ticket=example\n' +
+                     'unrelated URL https://unrelated.example\n').encode())
+                display_reply = await query(gateway)
+                assert display_reply.endswith(real) and received == [gateway] and not installed
+                assert horizon_routes.display_hosts(path) == {gateway}
+                received.clear()
+                internal_reply = await query(internal)
+                assert internal_reply.endswith(real) and received == [internal] and not installed
+                received.clear()
                 reply = await query(host)
                 assert struct.unpack_from('!H',reply,6)[0] == 1 and reply.endswith(real) and not installed
                 assert (await query('unknown.example'))[3] & 15 == 3
