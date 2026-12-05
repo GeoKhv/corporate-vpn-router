@@ -34,7 +34,7 @@ ditto --rsrc --extattr --qtn --acl "$ORIGINAL" "$SOURCE/Contents/Resources/Paylo
 PAYLOAD="$SOURCE/Contents/Resources/Payload/Corporate VPN Router.app"
 # Installation and launch code changes only; Backend, Runtime and native worker stay identical.
 swiftc -D CVR_MENU_BETA -swift-version 5 -O -target arm64-apple-macos13.0 -module-cache-path "$PWD/.build/module-cache" \
-  -framework AppKit Sources/{Core,MacOS,Lifecycle,InstallTransaction,BetaInstall,MenuComponents,OfficialGUI,MenuBeta,BrowserRouter,WorkSites,main}.swift -o "$PAYLOAD/Contents/MacOS/CorporateVPNRouter"
+  -framework AppKit Sources/{Core,MacOS,Lifecycle,InstallTransaction,BetaInstall,MenuComponents,OfficialGUI,CheckpointSync,MenuBeta,BrowserRouter,WorkSites,main}.swift -o "$PAYLOAD/Contents/MacOS/CorporateVPNRouter"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 8' "$PAYLOAD/Contents/Info.plist"
 printf 'installer-fix.1\n' > "$PAYLOAD/Contents/Resources/INSTALLER_REVISION"
 codesign --force --sign - --timestamp=none "$PAYLOAD"

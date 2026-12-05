@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 func gatewaySetupMessage(_ code: String) -> String? {
     ["SITE_SAN_MISMATCH": "Сертификат шлюза не подтверждает имя сайта Check Point или его текущий IP. Для входа через Router уточните у ИТ DNS-имя для TLS или попросите добавить имя сайта в сертификат. Вход остановлен до отправки учётных данных.",
@@ -240,4 +241,204 @@ func copyReportFile(_ url: URL, to pasteboard: NSPasteboard = .general) -> Bool 
     guard url.isFileURL, (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
     pasteboard.clearContents()
     return pasteboard.writeObjects([url as NSURL])
+}
+
+// The work password, saved only after the gateway accepted it, one per
+// gateway profile and login, sealed on this Mac (SealedPasswords). The
+// gateway's prompt and the password's place among the questions are kept
+// with it.
+struct SavedPassword: Equatable {
+    let password: String
+    var prompt: String? = nil
+    var ordinal: Int? = nil
+}
+protocol PasswordStore: AnyObject {
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword?
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool
+    func remove(_ scope: LoginScope, _ user: String)
+}
+func passwordKey(_ scope: LoginScope, _ user: String) -> String {
+    [scope.site, scope.pin, scope.realm, user].joined(separator: "\n")
+}
+// The key that seals saved passwords. In the app it lives in the Secure Enclave:
+// the file keeps only a wrapped reference that works on this Mac alone, and no
+// system dialog is ever shown (unlike the login Keychain, whose access list is
+// tied to the ad hoc signature and asks again after every update).
+protocol PasswordSealKey {
+    var publicKey: P256.KeyAgreement.PublicKey { get }
+    var stored: Data { get }
+    func sharedSecret(with peer: P256.KeyAgreement.PublicKey) throws -> SharedSecret
+}
+struct EnclaveSealKey: PasswordSealKey {
+    let key: SecureEnclave.P256.KeyAgreement.PrivateKey
+    var publicKey: P256.KeyAgreement.PublicKey { key.publicKey }
+    var stored: Data { key.dataRepresentation }
+    func sharedSecret(with peer: P256.KeyAgreement.PublicKey) throws -> SharedSecret { try key.sharedSecretFromKeyAgreement(with: peer) }
+}
+// Tests only: the same sealing with an ordinary key.
+struct SoftwareSealKey: PasswordSealKey {
+    let key: P256.KeyAgreement.PrivateKey
+    var publicKey: P256.KeyAgreement.PublicKey { key.publicKey }
+    var stored: Data { key.rawRepresentation }
+    func sharedSecret(with peer: P256.KeyAgreement.PublicKey) throws -> SharedSecret { try key.sharedSecretFromKeyAgreement(with: peer) }
+}
+
+// Saved passwords in Router's own data folder, one file, owner-only (0600).
+// Each entry: a fresh P-256 key agreement with the sealing key, HKDF-SHA256 and
+// AES-256-GCM bound to the account; the account itself is stored as a SHA-256.
+// Anything that does not open (other Mac, damaged or edited file) reads as no
+// password: Router then asks for it and saves it again.
+final class SealedPasswords: PasswordStore {
+    let url: URL
+    private let newKey: () throws -> PasswordSealKey
+    private let loadKey: (Data) throws -> PasswordSealKey
+    init(url: URL, newKey: @escaping () throws -> PasswordSealKey, loadKey: @escaping (Data) throws -> PasswordSealKey) {
+        self.url = url; self.newKey = newKey; self.loadKey = loadKey
+    }
+    static func enclave(_ url: URL) -> SealedPasswords? {
+        guard SecureEnclave.isAvailable else { return nil }
+        return SealedPasswords(url: url,
+            newKey: { EnclaveSealKey(key: try SecureEnclave.P256.KeyAgreement.PrivateKey()) },
+            loadKey: { EnclaveSealKey(key: try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: $0)) })
+    }
+    private struct Entry: Codable { let ephemeral: Data; let sealed: Data }
+    private struct Book: Codable { var version = 1; var key: Data; var items: [String: Entry] }
+    private struct Plain: Codable { let password: String; let prompt: String?; let ordinal: Int? }
+    private static let salt = Data("Corporate VPN Router saved password v1".utf8)
+
+    private func id(_ account: String) -> String {
+        SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private func box(_ shared: SharedSecret, _ account: Data) -> SymmetricKey {
+        shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Self.salt, sharedInfo: account, outputByteCount: 32)
+    }
+    private func load() -> Book? {
+        guard let data = try? Data(contentsOf: url), let book = try? JSONDecoder().decode(Book.self, from: data),
+              book.version == 1 else { return nil }
+        return book
+    }
+    private func write(_ book: Book) -> Bool {
+        guard let data = try? JSONEncoder().encode(book) else { return false }
+        let folder = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let temp = folder.appendingPathComponent("." + url.lastPathComponent + "." + UUID().uuidString)
+        // Created owner-only from the start, then swapped in whole.
+        guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return false }
+        guard rename(temp.path, url.path) == 0 else { try? FileManager.default.removeItem(at: temp); return false }
+        return true
+    }
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword? {
+        let account = passwordKey(scope, user), bound = Data(account.utf8)
+        guard let book = load(), let entry = book.items[id(account)],
+              let key = try? loadKey(book.key),
+              let peer = try? P256.KeyAgreement.PublicKey(x963Representation: entry.ephemeral),
+              let shared = try? key.sharedSecret(with: peer),
+              let sealed = try? AES.GCM.SealedBox(combined: entry.sealed),
+              let data = try? AES.GCM.open(sealed, using: box(shared, bound), authenticating: bound),
+              let plain = try? JSONDecoder().decode(Plain.self, from: data) else { return nil }
+        return SavedPassword(password: plain.password, prompt: plain.prompt, ordinal: plain.ordinal)
+    }
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool {
+        let account = passwordKey(scope, user), bound = Data(account.utf8)
+        var book = load()
+        var key = book.flatMap { try? loadKey($0.key) }
+        if key == nil {
+            // No usable key (first save, another Mac, damaged file): start over.
+            guard let fresh = try? newKey() else { return false }
+            key = fresh; book = Book(key: fresh.stored, items: [:])
+        }
+        guard var book, let key,
+              let plain = try? JSONEncoder().encode(Plain(password: saved.password, prompt: saved.prompt, ordinal: saved.ordinal)) else { return false }
+        let ephemeral = P256.KeyAgreement.PrivateKey()
+        guard let shared = try? ephemeral.sharedSecretFromKeyAgreement(with: key.publicKey),
+              let sealed = try? AES.GCM.seal(plain, using: box(shared, bound), authenticating: bound),
+              let combined = sealed.combined else { return false }
+        book.items[id(account)] = Entry(ephemeral: ephemeral.publicKey.x963Representation, sealed: combined)
+        return write(book)
+    }
+    func remove(_ scope: LoginScope, _ user: String) {
+        guard var book = load(), book.items.removeValue(forKey: id(passwordKey(scope, user))) != nil else { return }
+        _ = write(book)
+    }
+}
+// A Mac without a Secure Enclave keeps nothing: the password is asked each time.
+final class NoPasswords: PasswordStore {
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword? { nil }
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool { true }
+    func remove(_ scope: LoginScope, _ user: String) {}
+}
+final class MemoryPasswords: PasswordStore {
+    var items = [String: SavedPassword]()
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword? { items[passwordKey(scope, user)] }
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool { items[passwordKey(scope, user)] = saved; return true }
+    func remove(_ scope: LoginScope, _ user: String) { items[passwordKey(scope, user)] = nil }
+}
+
+enum SecretPromptKind { case password, code }
+
+// The gateway repeats a question after a wrong answer with words like
+// "Access denied - wrong user name or password": the same question again.
+func retryPrompt(_ prompt: String) -> Bool {
+    let text = prompt.lowercased()
+    return ["access denied", "wrong", "incorrect", "invalid", "try again", "неверн", "отказ", "повтор", "не принят"].contains { text.contains($0) }
+}
+
+// One login attempt. The realm has exactly two factors (session.py accepts only
+// ['password','password']), and the gateway asks them in a fixed order: the
+// Indeed code first, then the account password. The window asks only the code;
+// Router sends the password itself and asks it only when it does not know it.
+struct PasswordAttempt {
+    static let passwordPlace = 2
+    var draft: String?            // typed in the login form for this attempt
+    var saved: SavedPassword?
+    // Factor position; a repeated question keeps its position.
+    private(set) var ordinal = 0
+    private(set) var prompts: [Int: String] = [:]
+    private(set) var answers: [Int: String] = [:]
+    private(set) var filled: (ordinal: Int, fromSaved: Bool)?
+    // True from an automatic answer until the gateway asks anything else.
+    private(set) var awaitingVerdict = false
+    private(set) var lastKind = SecretPromptKind.code
+    private(set) var retrying = false
+    private(set) var passwordRejected = false   // the gateway asked the password again
+    private(set) var savedRejected = false      // ... after the saved one
+    init(draft: String? = nil, saved: SavedPassword? = nil) { self.draft = draft; self.saved = saved }
+    var known: String? { draft ?? (savedRejected ? nil : saved?.password) }
+
+    mutating func question(prompt: String, secret: Bool) -> String? {
+        if ordinal > 0, retryPrompt(prompt) {
+            // The same question again after a wrong answer: never answered by itself.
+            retrying = true; awaitingVerdict = false
+            if lastKind == .password {
+                passwordRejected = true
+                if let wasFilled = filled {
+                    if wasFilled.fromSaved { savedRejected = true } else { draft = nil }
+                    filled = nil
+                }
+            }
+            answers[ordinal] = nil
+            return nil
+        }
+        ordinal += 1; retrying = false; awaitingVerdict = false
+        prompts[ordinal] = prompt
+        lastKind = secret && ordinal == Self.passwordPlace ? .password : .code
+        guard lastKind == .password, let value = known else { return nil }
+        filled = (ordinal, draft == nil); awaitingVerdict = true
+        answers[ordinal] = value
+        return value
+    }
+    mutating func typed(value: String) { answers[ordinal] = value }
+
+    var passwordToSave: SavedPassword? {
+        guard let value = answers[Self.passwordPlace], !value.isEmpty else { return nil }
+        return SavedPassword(password: value, prompt: prompts[Self.passwordPlace], ordinal: Self.passwordPlace)
+    }
+    // Nothing to write when the accepted password is the one already kept.
+    var passwordToStore: SavedPassword? {
+        guard let new = passwordToSave else { return nil }
+        return saved?.password == new.password && saved?.ordinal == new.ordinal ? nil : new
+    }
+    // The gateway refused right after the automatic password.
+    var passwordRefusedRightAway: Bool { awaitingVerdict }
+    var filledFromSaved: Bool { filled?.fromSaved == true || savedRejected }
 }

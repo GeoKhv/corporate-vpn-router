@@ -17,7 +17,7 @@ ORIGINAL="$WORK/base/Corporate-VPN-Router-0.2.0-beta.6-macOS-arm64/Corporate VPN
 codesign --verify --deep --strict '-R=cdhash H"06684ffbb00baba39f611a7d20c9c643791e893d"' "$ORIGINAL"
 APP="$WORK/Corporate VPN Router.app"
 ditto "$ORIGINAL" "$APP"
-swiftc -D CVR_MENU_BETA -D CVR_DEMO_SINGLE -swift-version 5 -O -target arm64-apple-macos13.0 -module-cache-path "$PWD/.build/module-cache" -framework AppKit Sources/{Core,MacOS,Lifecycle,InstallTransaction,BetaInstall,MenuComponents,OfficialGUI,MenuBeta,BrowserRouter,WorkSites,main}.swift -o "$APP/Contents/MacOS/CorporateVPNRouter"
+swiftc -D CVR_MENU_BETA -D CVR_DEMO_SINGLE -swift-version 5 -O -target arm64-apple-macos13.0 -module-cache-path "$PWD/.build/module-cache" -framework AppKit Sources/{Core,MacOS,Lifecycle,InstallTransaction,BetaInstall,MenuComponents,OfficialGUI,CheckpointSync,MenuBeta,BrowserRouter,WorkSites,main}.swift -o "$APP/Contents/MacOS/CorporateVPNRouter"
 python3 - "$PROFILE" "$APP/Contents/Resources/DefaultWorkSites.json" <<'PY'
 import json,sys
 sys.path.insert(0,'Backend')

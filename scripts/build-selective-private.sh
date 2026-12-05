@@ -18,7 +18,7 @@ ORIGINAL="$WORK/base/Corporate-VPN-Router-0.2.0-beta.6-macOS-arm64/Corporate VPN
 codesign --verify --deep --strict '-R=cdhash H"06684ffbb00baba39f611a7d20c9c643791e893d"' "$ORIGINAL"
 test ! -e "$APP" || { echo 'Candidate already exists; preserve its evidence before rebuilding.' >&2; exit 1; }
 ditto "$ORIGINAL" "$APP"
-swiftc -D CVR_MENU_BETA -D CVR_DEMO_SINGLE -D CVR_SELECTIVE_TUN -swift-version 5 -O -target arm64-apple-macos13.0 -module-cache-path "$PWD/.build/module-cache" -framework AppKit -framework Network -framework Security Sources/{Core,MacOS,DNS,Lifecycle,InstallTransaction,FirstLaunch,BetaInstall,MenuComponents,OfficialGUI,MenuBeta,BrowserRouter,WorkSites,SelectiveRouter,ConnectionFlow,Certificates,CertificatePlan,CertificateWizard,TLSProbe,Diagnostics,main}.swift -o "$APP/Contents/MacOS/CorporateVPNRouter"
+swiftc -D CVR_MENU_BETA -D CVR_DEMO_SINGLE -D CVR_SELECTIVE_TUN -swift-version 5 -O -target arm64-apple-macos13.0 -module-cache-path "$PWD/.build/module-cache" -framework AppKit -framework Network -framework Security Sources/{Core,MacOS,DNS,Lifecycle,InstallTransaction,FirstLaunch,BetaInstall,MenuComponents,OfficialGUI,CheckpointSync,MenuBeta,BrowserRouter,WorkSites,SelectiveRouter,ConnectionFlow,Certificates,CertificatePlan,CertificateWizard,TLSProbe,Diagnostics,main}.swift -o "$APP/Contents/MacOS/CorporateVPNRouter"
 mkdir -p "$APP/Contents/Resources/Engine/Selective" "$APP/Contents/Resources/SelectiveAdapter"
 cp Backend/Selective/*.py "$APP/Contents/Resources/Engine/Selective/"
 rm "$APP/Contents/Resources/Engine/Selective/network.py"

@@ -23,7 +23,8 @@ func run() throws {
     check((try? profile.helperUpdateEnrollment(nil)) == nil, "failure to read the old helper is not an empty desktop")
     let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("cvr-flow-"+UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let paths = ProductPaths(root: root.path), app = NSApplication.shared
+    // Never the installed app: this test writes fixture engines into its resources.
+    let paths = ProductPaths(root: root.path, systemApplications: root.appendingPathComponent("Applications")), app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     let menu = BetaMenu(paths: paths)
     menu.selective.inspectHelper = { _ in .ready }
@@ -152,18 +153,17 @@ sys.stdin.read()
             menu.autoDNS.state = .off
             try! fm.removeItem(at: repaired)
             testedSiteLink = true
-            let input = Timer(timeInterval: 0.1, repeats: false) { _ in
-                guard let modal = NSApp.modalWindow,
-                      let editor = modal.firstResponder as? NSTextView else {
-                    NSApp.stopModal(withCode: .alertSecondButtonReturn)
-                    return
-                }
-                editor.string = "https://wiki.work.example.invalid/project?private=ignored"
-                modal.makeFirstResponder(nil)
-                NSApp.stopModal(withCode: .alertFirstButtonReturn)
-            }
-            RunLoop.main.add(input, forMode: .modalPanel)
+            // The question is a sheet on Router's window, never a separate modal window.
             menu.siteHelpButton.performClick(nil)
+            check(NSApp.modalWindow == nil, "the site question does not block the app")
+            func fields(_ view: NSView) -> [NSTextField] {
+                view.subviews.flatMap { fields($0) } + ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? [])
+            }
+            guard let sheet = menu.window.attachedSheet, let field = sheet.contentView.flatMap({ fields($0).first }) else {
+                check(false, "the site question is attached to Router's window"); exit(1)
+            }
+            field.stringValue = "https://wiki.work.example.invalid/project?private=ignored"
+            menu.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
             until { menu.findings["DNS macOS"]?.health == .ready }
             check(menu.diagRows["DNS macOS"]!.1.stringValue.contains("wiki.work.example.invalid"), "manual check uses the site from the pasted URL")
             menu.diagnostics.orderOut(nil)
@@ -212,14 +212,14 @@ sys.stdin.read()
     menu.selective.inspectHelper = { _ in .ready }
     let handoffs = res.appendingPathComponent("Engine/handoffs")
     menu.method.selectedSegment = 1; menu.changeMethod()
+    // «Подключить» is the consent: Check Point is switched off with no extra screen.
     try begin("handoff")
-    until { menu.requestKind == "switch_official" }
-    check(menu.detail.stringValue.contains("в браузере") && menu.submit.title=="Далее" &&
-          menu.detail.stringValue.contains("недоступны"), "explain switching and the next browser action")
-    check(menu.leaveOfficial.title=="Остаться в Check Point" && menu.leaveOfficial.keyEquivalent=="\u{1b}", "visible way to keep the active VPN")
-    menu.leaveOfficial.performClick(nil)
+    until { fm.fileExists(atPath: handoffs.path) }
+    check(menu.requestKind != "switch_official" && menu.leaveOfficial.isHidden, "no «Далее» screen in the browser flow")
+    if menu.connectionPhase.pending { menu.toggle() }
     until { menu.connectionPhase == .idle && menu.engine == nil && menu.selective.process == nil }
-    check(!fm.fileExists(atPath:handoffs.path) && !menu.accountRow.isHidden && !menu.method.isHidden, "cancel preserves Check Point and restores connection controls")
+    try fm.removeItem(at: handoffs)
+    check((!menu.accountRow.isHidden || !menu.loginForm.isHidden) && !menu.method.isHidden, "cancel restores connection controls")
     menu.method.selectedSegment = 0; menu.changeMethod()
     try begin("first")
     until { menu.requestKind == "trust" }
@@ -227,17 +227,10 @@ sys.stdin.read()
     check(!fm.fileExists(atPath: activations.path), "gateway verification must precede all routing")
     menu.answer(); finishMFA()
     try begin("handoff")
-    until { menu.requestKind == "switch_official" }
-    check(menu.detail.stringValue.contains("Код и пароль вы введёте в этом окне"), "explain where credentials will be requested")
-    check(menu.method.isHidden && menu.accountRow.isHidden && menu.mainActions.isHidden &&
-          menu.submit.keyEquivalent=="\r" && !menu.leaveOfficial.isHidden, "one focused choice during handoff")
-    menu.submit.performClick(nil)
-    check(menu.requestKind == nil && menu.stage=="Переключение на Router", "immediate switching feedback")
-    menu.answer() // A second activation before the next request must not send consent again.
     until { menu.requestKind == "challenge" }
-    check(!menu.promptLabel.isHidden && menu.leaveOfficial.isHidden && menu.submit.keyEquivalent.isEmpty, "next prompt restores credential controls")
+    check(!menu.promptLabel.isHidden && menu.leaveOfficial.isHidden && menu.submit.keyEquivalent.isEmpty, "straight from «Подключить» to the code")
     finishMFA()
-    check(try! String(contentsOf:handoffs)=="accepted\n", "one click continues the same attempt")
+    check(try! String(contentsOf:handoffs)=="accepted\n", "Check Point is switched off once, without a «Далее» screen")
     try begin("alternate"); until { menu.requestKind == "gateway_fingerprint" }
     menu.secret.stringValue = "fixture-fingerprint"; menu.answer(); finishMFA()
     try begin("repeat"); finishMFA()
