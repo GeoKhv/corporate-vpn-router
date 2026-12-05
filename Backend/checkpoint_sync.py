@@ -23,15 +23,18 @@ QUIET = {'OFFICIAL_SITE_AMBIGUOUS', 'OFFICIAL_STATE_UNKNOWN', 'OFFICIAL_OTHER_SI
 def status():
     if not (trust.CP/'trac').exists():
         return dict(state='missing')
+    saved = (trust.DATA/'ssl-site.json').exists()
     try:
         output = trust.official_output()
-        saved = (trust.DATA/'ssl-site.json').exists()
         records = trust.official_records(output, trust.GatewayDNS())
         host = trust.choose_site_name({n: r.state for n, r in records.items()}, output)
         state = records[host].state
     except trust.Refused as error:
         code = str(error)
         if code == 'OFFICIAL_CONNECT_ASSIGNED_SITE':
+            return dict(state='sign_in')
+        # Several sites and none connected: only a sign-in tells which one is the user's.
+        if code == 'OFFICIAL_SITE_AMBIGUOUS' and not saved:
             return dict(state='sign_in')
         # The connection flow already asks to choose a site or switch Check Point off.
         if code in QUIET:

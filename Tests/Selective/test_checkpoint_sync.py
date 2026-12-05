@@ -24,8 +24,12 @@ with tempfile.TemporaryDirectory() as tmp:
  assert check(native(second),pin={'site':second})=={'state':'ready'}
  assert check(native(second),primary=None)=={'state':'ready'}
  assert check(trust.Refused('OFFICIAL_SERVICE_NOT_STARTED'))=={'state':'attention','code':'OFFICIAL_SERVICE_NOT_STARTED'}
+ # Two sites, none connected, nothing saved: the sign-in tells which one.
+ two=native(first)+native(second)
+ assert check(two,primary={'site':'third.example.invalid'})=={'state':'sign_in'}
  (data/'ssl-site.json').write_text(json.dumps({'site':second,'cn':second,'ca_sha256':'0'*64,'dns_name':second}))
  assert check(native(second))=={'state':'ready'}
  assert check(native(first))=={'state':'attention','code':'SAVED_SITE_OR_PIN_CHANGED'}
+ assert check(two)=={'state':'ready'},'with a saved binding the choice is asked at connection as before'
  assert sorted(p.name for p in data.iterdir())==['ssl-site.json'],'the check must not write'
 print('PASS checkpoint sync: ready for bundled or saved site, one sign-in for a new site, problems reported, nothing written')

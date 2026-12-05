@@ -30,14 +30,18 @@ extension BetaMenu {
         return engine != nil
 #endif
     }
+    // One screen until the gateway is known: Router scans Check Point by itself,
+    // takes the gateway over as soon as Check Point is connected and shows how
+    // far it got; then «Готово» with «Продолжить». No other buttons.
     var syncMessage: String {
+        let intro = "Router ещё не знает шлюз вашего сайта. Откройте Check Point и войдите в него как обычно. Router запомнит шлюз, это нужно сделать один раз."
         switch syncState {
         case "sign_in":
-            return "Router ещё не знает шлюз вашего сайта. Откройте Check Point и войдите в него как обычно. Router запомнит шлюз, это нужно сделать один раз.\nЖдём входа в Check Point…"
-        case "connected":
-            return "Check Point подключён. Нажмите «Продолжить», и Router запомнит шлюз."
+            let retry = syncFailure.map { "\nНе удалось запомнить шлюз: \($0) Router попробует ещё раз сам." } ?? ""
+            return intro + "\nЖдём входа в Check Point…" + retry
         case "binding":
-            return "Router проверяет и запоминает шлюз…"
+            let step = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Check Point подключён. Router собирает данные шлюза…" + (step.isEmpty ? "" : "\n" + step)
         case "done":
             return "Готово: шлюз запомнен. Check Point больше запускать не нужно.\nНажмите «Продолжить»: Router отключит Check Point и откроет вход."
         default:
@@ -63,12 +67,34 @@ extension BetaMenu {
     func applySync(_ state: String?, code: String?) {
         guard !attemptRunning, !syncBinding else { return }
         syncNotice = checkpointNotice(state: state, code: code)
-        syncState = state == "sign_in" || state == "connected" ? state : nil
+        // After a failed attempt the next one waits a little instead of looping.
+        if state == "connected", syncRetryAt.map({ Date() >= $0 }) ?? true { startBinding(); return }
+        syncState = state == "sign_in" || state == "connected" ? "sign_in" : nil
+        if syncState == nil { syncFailure = nil; syncRetryAt = nil }
         refresh()
-        guard syncState != nil else { return }
-        // Wait for the sign-in while the window is open; show() resumes it.
+        guard syncState == "sign_in" else { return }
+        // Keep scanning while the window is open; show() resumes it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.syncState == "sign_in" || self.syncState == "connected", self.window.isVisible else { return }
+            guard let self, self.syncState == "sign_in", self.window.isVisible else { return }
+            self.checkCheckpoint()
+        }
+    }
+    // Check Point is connected: take the gateway over now, no button.
+    // The login is asked after Check Point is handed over, as usual.
+    func startBinding() {
+        syncState = "binding"; syncBinding = true
+        connect()
+        if !attemptRunning { bindingFailed() } else { refresh() }
+    }
+    // The attempt ended before the handover: say why, and scan again shortly.
+    func bindingFailed() {
+        guard syncState == "binding" else { return }
+        syncBinding = false; syncState = "sign_in"
+        syncFailure = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        syncRetryAt = Date().addingTimeInterval(15)
+        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.syncState == "sign_in" else { return }
             self.checkCheckpoint()
         }
     }
@@ -76,20 +102,8 @@ extension BetaMenu {
         NSWorkspace.shared.openApplication(at: OfficialGUI.url, configuration: NSWorkspace.OpenConfiguration())
     }
     @objc func syncProceed() {
-        if syncState == "done" {
-            syncState = nil; syncBinding = false
-            answer()
-            return
-        }
-        guard syncState == "connected" else { return }
-        // The login is asked after Check Point is handed over, as usual.
-        syncState = "binding"; syncBinding = true
-        connect()
-        if !attemptRunning { syncBinding = false; syncState = "connected"; refresh() }
-    }
-    @objc func syncAbort() {
-        syncBinding = false; syncState = nil
-        stop("Синхронизация с Check Point отменена.")
-        checkCheckpoint()
+        guard syncState == "done" else { return }
+        syncState = nil; syncBinding = false; syncFailure = nil; syncRetryAt = nil
+        answer()
     }
 }
