@@ -23,7 +23,8 @@ func run() throws {
     check((try? profile.helperUpdateEnrollment(nil)) == nil, "failure to read the old helper is not an empty desktop")
     let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("cvr-flow-"+UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let paths = ProductPaths(root: root.path), app = NSApplication.shared
+    // Never the installed app: this test writes fixture engines into its resources.
+    let paths = ProductPaths(root: root.path, systemApplications: root.appendingPathComponent("Applications")), app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     let menu = BetaMenu(paths: paths)
     menu.selective.inspectHelper = { _ in .ready }

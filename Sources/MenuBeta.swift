@@ -86,6 +86,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var enrollmentTimer: Timer?
     var activated: Bool { FileManager.default.fileExists(atPath: paths.data.appendingPathComponent("chrome-fixed-verified").path) }
     var editingLogin = false, attemptLogin: String?
+    // First login for a site outside the bundle: one sign-in in Check Point.
+    var syncActions = NSStackView(), syncOpen = NSButton(), syncContinue = NSButton(), syncCancel = NSButton()
+    var syncState: String?, syncNotice: String?, syncChecking = false, syncBinding = false
     var checkButton = NSButton(), diagRows = [String:(NSImageView,NSTextField)]()
     #if CVR_SELECTIVE_TUN
     var logsButton = NSButton()
@@ -197,6 +200,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         if !CommandLine.arguments.contains("--login") {
             show()
         }
+        checkCheckpoint()
 #if CVR_SELECTIVE_TUN
         StartupDiagnostics.shared.record("main_window_ready", paths.app.path)
         StartupHandoff.acknowledge(paths)
@@ -239,14 +243,17 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         method.selectedSegment = UserDefaults.standard.string(forKey:"lastSuccessfulAuthMethod") == "browser" ? 1 : 0; method.target = self; method.action = #selector(changeMethod)
         edit = NSButton(title: "Изменить", target: self, action: #selector(changeLogin))
         loginDraft.placeholderString = "Рабочий логин"
-        loginDraft.widthAnchor.constraint(equalToConstant: 250).isActive = true
+        loginDraft.widthAnchor.constraint(equalToConstant: 300).isActive = true
         loginDraft.target = self; loginDraft.action = #selector(toggle)
         accountRow = NSStackView(views: [account, loginDraft, edit])
         echo.target = self; echo.action = #selector(changeEcho)
         echo.state = UserDefaults.standard.bool(forKey: "disableCharacterEcho") ? .off : .on
         for field in [username, secret] {
             field.delegate = self; field.target = self; field.action = #selector(answer)
-            field.widthAnchor.constraint(equalToConstant: 280).isActive = true
+            field.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        }
+        for field in [loginDraft, username, secret] as [NSTextField] {
+            field.controlSize = .large; field.font = .systemFont(ofSize: 15)
         }
         username.placeholderString = "Логин"
         secretRow = NSStackView(views: [secret])
@@ -281,7 +288,14 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #endif
         footer.alignment = .centerX
         footer.setContentHuggingPriority(.required, for: .vertical)
-        var mainViews: [NSView] = [state, detail, setupBrowser, method, accountRow, promptBox, mainActions]
+        syncOpen = NSButton(title: "Открыть Check Point", target: self, action: #selector(openCheckpoint))
+        syncContinue = NSButton(title: "Продолжить", target: self, action: #selector(syncProceed))
+        syncContinue.bezelColor = .systemGreen; syncContinue.keyEquivalent = "\r"
+        syncCancel = NSButton(title: "Отмена", target: self, action: #selector(syncAbort))
+        for button in [syncOpen, syncContinue] { button.controlSize = .large; button.font = .systemFont(ofSize: 15, weight: .semibold) }
+        syncActions = NSStackView(views: [syncOpen, syncContinue, syncCancel])
+        syncActions.isHidden = true
+        var mainViews: [NSView] = [state, detail, syncActions, setupBrowser, method, accountRow, promptBox, mainActions]
         #if CVR_SELECTIVE_TUN
         siteHelpButton.title = "Не открывается рабочий сайт? Проверить адрес…"
         siteHelpButton.target = self
@@ -493,6 +507,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        if syncState == "sign_in" || syncState == "connected" { checkCheckpoint() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -539,7 +554,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     }
     func prepareLogin() -> Bool {
         attemptLogin = nil
-        guard !browserMode, displayedAccount() == nil || editingLogin else { return true }
+        guard !browserMode, !syncBinding, displayedAccount() == nil || editingLogin else { return true }
         let value = loginDraft.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
             note = "Введите рабочий логин. Пароль и код будут запрошены после проверки шлюза."
@@ -584,6 +599,19 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             displayedNote = proxy.text
         }
         #endif
+        if syncBinding && !attemptRunning {
+            // The attempt ended before Check Point was handed over: look again.
+            syncBinding = false; syncState = nil
+            DispatchQueue.main.async { [weak self] in self?.checkCheckpoint() }
+        }
+        let syncing = syncState != nil && (requestKind == nil || requestKind == "switch_official")
+        if syncing {
+            displayedStage = "Синхронизация с Check Point"
+            displayedNote = syncMessage
+            displayedHealth = syncState == "binding" ? .waiting : syncState == "done" ? .ready : .idle
+        } else if !attemptRunning, let syncNotice {
+            displayedNote = syncNotice
+        }
         label.stringValue = displayedStage; detail.stringValue = displayedNote; statusIcon.image = displayedHealth.dot()
         let who = displayedAccount()
         let enterLogin = !browserMode && engine == nil && (who == nil || editingLogin)
@@ -614,11 +642,16 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #else
         primary.title = engine == nil ? "Подключить" : (health == .ready ? "Отключить рабочий туннель" : "Отменить вход")
 #endif
-        primary.bezelColor = primary.title == "Подключить" && primary.isEnabled ? .systemGreen : nil
+        primary.bezelColor = ["Подключить", "Переподключиться"].contains(primary.title) && primary.isEnabled ? .systemGreen : nil
         useCode.isHidden = !browserMode || engine != nil || health == .ready
         if switching { setupBrowser.isHidden = true }
         leaveOfficial.isHidden = !switching
         refreshMenuActions(); promptBox.isHidden = requestKind == nil
+        syncActions.isHidden = !syncing
+        syncOpen.isHidden = syncState != "sign_in"
+        syncContinue.isHidden = syncState != "connected" && syncState != "done"
+        syncCancel.isHidden = syncState != "binding" && syncState != "done"
+        if syncing { for view in [method, accountRow, mainActions, setupBrowser, promptBox, echo] as [NSView] { view.isHidden = true } }
         item.button?.image = displayedHealth.dot()
         item.button?.title = " " + displayedHealth.menuTitle; item.button?.toolTip = "Corporate VPN Router · " + displayedStage
         item.button?.setAccessibilityLabel("Corporate VPN Router · " + displayedStage)
@@ -914,6 +947,12 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                     reply(stored.username); refresh(); return
                 }
             }
+            if kind == "switch_official" && syncBinding {
+                // The gateway is bound by now: say so on the same screen, then hand over.
+                requestKind = kind; syncState = "done"; refresh(); show()
+                window.makeFirstResponder(syncContinue)
+                return
+            }
             requestKind = kind
             promptLabel.stringValue = (kind == "trust" ? "Подтвердите привязку к шлюзу\n" : "") + (msg["prompt"] as? String ?? "")
             username.isHidden = kind != "username"; secretRow.isHidden = ["username","trust","switch_official"].contains(kind)
@@ -930,7 +969,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             submit.keyEquivalent = switching ? "\r" : ""
             leaveOfficial.keyEquivalent = switching ? "\u{1b}" : ""
             submit.bezelStyle = .rounded
-            submit.bezelColor = switching ? .controlAccentColor : nil
+            submit.bezelColor = .systemGreen
             if !switching { window.setContentSize(NSSize(width:570,height:446)) }
             refresh()
             // The gateway asks for input seconds after "Подключить"; by then the

@@ -73,7 +73,7 @@ if a.starter_https_aliases:
 framework=app/'Contents/Frameworks/Sparkle.framework';framework.parent.mkdir(exist_ok=True)
 if (a.sparkle/'Sparkle.framework').resolve() != (a.base_app/'Contents/Frameworks/Sparkle.framework').resolve():
  run('ditto',a.sparkle/'Sparkle.framework',framework)
-sources='Core MacOS DNS Lifecycle InstallTransaction FirstLaunch BetaInstall MenuComponents OfficialGUI MenuBeta BrowserRouter WorkSites SelectiveRouter ConnectionFlow Certificates CertificatePlan CertificateWizard TLSProbe Diagnostics Provisioning Updates main'.split()
+sources='Core MacOS DNS Lifecycle InstallTransaction FirstLaunch BetaInstall MenuComponents OfficialGUI CheckpointSync MenuBeta BrowserRouter WorkSites SelectiveRouter ConnectionFlow Certificates CertificatePlan CertificateWizard TLSProbe Diagnostics Provisioning Updates main'.split()
 run('swiftc','-D','CVR_MENU_BETA','-D','CVR_DEMO_SINGLE','-D','CVR_SELECTIVE_TUN','-D','CVR_UPDATES','-swift-version','5','-O','-target','arm64-apple-macos13.0','-module-cache-path',ROOT/'.build/module-cache','-F',a.sparkle,'-framework','Sparkle','-Xlinker','-rpath','-Xlinker','@executable_path/../Frameworks','-framework','AppKit','-framework','Network','-framework','Security',*[ROOT/'Sources'/(s+'.swift') for s in sources],'-o',app/'Contents/MacOS/CorporateVPNRouter')
 assert (ROOT/'Backend/connection_trace.py').read_bytes()==(res/'Engine/connection_trace.py').read_bytes()
 from report_terms import write_terms

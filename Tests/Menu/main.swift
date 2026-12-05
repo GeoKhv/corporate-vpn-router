@@ -7,7 +7,8 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
 func runTests() throws {
 
 let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
-let paths = ProductPaths(root: root.path)
+// Never the installed app: tests write fixture engines into its resources.
+let paths = ProductPaths(root: root.path, systemApplications: root.appendingPathComponent("Applications"))
 defer { try? FileManager.default.removeItem(at: root) }
 let application = NSApplication.shared
 application.setActivationPolicy(.prohibited)
@@ -89,6 +90,16 @@ for remove in [false, true] {
 }
 print("PASS first-use helper button, cancel/retry, errors, failed verification, update, successful verification, visible window, duplicate-action guard; actual AppleScript compilation and safe argv/shell handoff.")
 #endif
+// Check Point sync: one screen only for a new site; problems go to the main note.
+menu.applySync("sign_in", code: nil)
+check(!menu.syncActions.isHidden && !menu.syncOpen.isHidden && menu.syncContinue.isHidden, "sync screen asks to open Check Point")
+check(menu.accountRow.isHidden && menu.mainActions.isHidden && menu.label.stringValue == "Синхронизация с Check Point")
+menu.applySync("connected", code: nil)
+check(menu.syncOpen.isHidden && !menu.syncContinue.isHidden && menu.detail.stringValue.contains("Check Point подключён"))
+menu.applySync("attention", code: "OFFICIAL_SERVICE_NOT_STARTED")
+check(menu.syncActions.isHidden && !menu.mainActions.isHidden && menu.detail.stringValue == gatewaySetupMessage("OFFICIAL_SERVICE_NOT_STARTED"), menu.detail.stringValue)
+menu.applySync("ready", code: nil)
+check(menu.syncActions.isHidden && menu.syncNotice == nil && menu.syncState == nil)
 let scope = LoginScope(site:"gateway.invalid",pin:"fixture",realm:"otp")
 let other = LoginScope(site:"gateway.invalid",pin:"fixture",realm:"other")
 // First use must expose entry before gateway/network setup, without persisting
