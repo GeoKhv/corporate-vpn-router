@@ -107,6 +107,7 @@ extension BetaMenu {
             connectionPhase = .connected
             repairingAttempt = nil; repairTarget = nil
             health = .ready; stage = "Подключено"; note = "Рабочие маршруты подключены."
+            playConnectedSound()
             scheduleProxyCheck(attempt: connectionAttempt)
             monitorSystemDNS(attempt: connectionAttempt)
             if FileManager.default.fileExists(atPath:pendingURL.path) {

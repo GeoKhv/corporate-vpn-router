@@ -25,6 +25,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 /usr/bin/python3 -B scripts/bundle.py "$APP/Contents/Resources"
 cp VERSION "$APP/Contents/Resources/"
+cp Resources/Connected.mp3 "$APP/Contents/Resources/"
 printf 'installer-fix.1\n' > "$APP/Contents/Resources/INSTALLER_REVISION"
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"

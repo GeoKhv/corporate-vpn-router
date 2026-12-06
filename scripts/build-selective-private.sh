@@ -63,6 +63,8 @@ print('Private approved gateway and public CA fingerprints verified; no identiti
 PYCA
 # Reuse the existing Router artwork, now inside the app itself (not just DMG).
 cp Resources/Router.icns "$APP/Contents/Resources/Router.icns"
+# Short sound when the connection is up.
+cp Resources/Connected.mp3 "$APP/Contents/Resources/Connected.mp3"
 UPSTREAM="$PWD/.private/selective-tun-20261111/upstream/sing-box-1.14.4-darwin-arm64"
 test "$(shasum -a 256 "$UPSTREAM/sing-box" | awk '{print $1}')" = 6546126c1759683fe85798da92409215d53c50e0f2b346b4f74a61babc8dbec2
 cp "$UPSTREAM/sing-box" "$UPSTREAM/LICENSE" "$APP/Contents/Resources/SelectiveAdapter/"

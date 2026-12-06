@@ -100,6 +100,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     // First login for a site outside the bundle: one sign-in in Check Point.
     var syncActions = NSStackView(), syncOpen = NSButton(), syncContinue = NSButton()
     var syncState: String?, syncNotice: String?, syncFailure: String?, syncRetryAt: Date?, syncChecking = false, syncBinding = false
+    var connectedSound: NSSound?
     var checkButton = NSButton(), diagRows = [String:(NSImageView,NSTextField)]()
     #if CVR_SELECTIVE_TUN
     var logsButton = NSButton()
@@ -1091,6 +1092,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #if !CVR_SELECTIVE_TUN
             health = .ready; stage = "Подключено"
             note = "SOCKS5h доступен на 127.0.0.1:1090."
+            playConnectedSound()
 #endif
         case "traffic":
             let new = msg["counters"] as? [String:Int] ?? [:]
@@ -1194,5 +1196,17 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         let doubted = activeScope.map { doubtedPasswords.contains(passwordKey($0, user)) } ?? false
         passwordAttempt = PasswordAttempt(draft: attemptPassword, saved: doubted ? nil : activeScope.flatMap { passwords.read($0, user) })
         attemptPassword = nil
+    }
+}
+
+extension BetaMenu {
+    // A short sound once the connection is up. Silent in tests and if the file is missing.
+    func playConnectedSound() {
+        guard !paths.isTestRoot else { return }
+        let url = resources.appendingPathComponent("Connected.mp3")
+        guard let sound = NSSound(contentsOf: url, byReference: true) else { return }
+        connectedSound?.stop()
+        connectedSound = sound
+        sound.play()
     }
 }
