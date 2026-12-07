@@ -269,7 +269,7 @@ async def start(app_pid):
         if not helper_is_idle(status):
             CLEANUP_CONFIRMED=False
             raise RuntimeError('HELPER_SESSION_PENDING')
-        if status.get('version')!='0.3.0-alpha.3' or status.get('build') not in ('0.3.10','0.3.11','0.3.20'):raise RuntimeError('HELPER_UPDATE_REQUIRED')
+        if status.get('version')!='0.3.0-alpha.3' or status.get('build') not in ('0.3.10','0.3.11','0.3.20','0.3.52'):raise RuntimeError('HELPER_UPDATE_REQUIRED')
         selection = await session_policy(cfg, status, helper)
         loop.add_reader(sys.stdin.fileno(),input_ready);reader=True
         for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,cancel)
@@ -333,6 +333,7 @@ async def start(app_pid):
         await check_system_dns()
         if stop.is_set():return
         await helper.call('publish')
+        if stop.is_set():return
         published=True
         (stage/'ready.json').write_text(json.dumps(dict(helper='launchd',started=time.time())))
         emit('ready','Рабочие маршруты готовы. Safari, Яндекс и Chrome используют обычные настройки.',session=str(stage),gateway=gateway+'@'+gateway_ip)

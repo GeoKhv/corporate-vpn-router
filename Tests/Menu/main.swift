@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", line: UInt = #line) {
     if !condition() { fputs("FAIL Tests/Menu/main.swift:\(line): \(message())\n", stderr); exit(1) }
@@ -7,7 +8,8 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
 func runTests() throws {
 
 let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
-let paths = ProductPaths(root: root.path)
+// Never the installed app: tests write fixture engines into its resources.
+let paths = ProductPaths(root: root.path, systemApplications: root.appendingPathComponent("Applications"))
 defer { try? FileManager.default.removeItem(at: root) }
 let application = NSApplication.shared
 application.setActivationPolicy(.prohibited)
@@ -89,6 +91,53 @@ for remove in [false, true] {
 }
 print("PASS first-use helper button, cancel/retry, errors, failed verification, update, successful verification, visible window, duplicate-action guard; actual AppleScript compilation and safe argv/shell handoff.")
 #endif
+// Check Point sync: one screen only for a new site; problems go to the main note.
+menu.applySync("sign_in", code: nil)
+check(!menu.syncActions.isHidden && !menu.syncOpen.isHidden && menu.syncContinue.isHidden, "sync screen asks to open Check Point")
+check(menu.accountRow.isHidden && menu.mainActions.isHidden && menu.label.stringValue == "Синхронизация с Check Point")
+check(menu.detail.stringValue.hasSuffix("Ждём входа в Check Point…"))
+// Check Point connected: Router binds by itself, shows how far it got, confirms
+// the gateway itself; the only button afterwards is «Продолжить».
+let binder = Process(); binder.executableURL = URL(fileURLWithPath:"/bin/sleep"); binder.arguments = ["30"]; try binder.run()
+let bindChannel = Pipe(); menu.engine = binder; menu.input = bindChannel.fileHandleForWriting
+menu.syncState = "binding"; menu.syncBinding = true
+menu.event(["stage":"gateway_dns_lookup"], binder)
+check(menu.label.stringValue == "Синхронизация с Check Point" && menu.detail.stringValue.hasPrefix("Check Point подключён. Router собирает данные шлюза…")
+      && menu.detail.stringValue.contains("Ищем IPv4-адрес шлюза"), menu.detail.stringValue)
+check(!menu.syncActions.isHidden && menu.promptBox.isHidden && menu.mainActions.isHidden, "cancel while binding")
+menu.event(["request":"trust","prompt":"gateway.invalid (192.0.2.1)\nSHA-256 CA: 00"], binder)
+check(menu.requestKind == "trust" && !menu.promptBox.isHidden, "new trust needs confirmation")
+menu.answer()
+menu.event(["request":"switch_official","prompt":""], binder)
+check(menu.syncState == "done" && !menu.syncActions.isHidden && menu.syncOpen.isHidden && !menu.syncContinue.isHidden
+      && menu.syncContinue.title == "Продолжить" && menu.detail.stringValue.hasPrefix("Готово: шлюз запомнен"))
+menu.syncProceed(); menu.syncProceed()
+try bindChannel.fileHandleForWriting.close(); menu.input = nil
+let bindSent = (try bindChannel.fileHandleForReading.readToEnd() ?? Data()).split(separator: 10).map { try! JSONDecoder().decode(String.self, from: Data($0)) }
+check(bindSent == ["accept","accept"] && menu.syncState == nil, "\(bindSent)")
+// The attempt ends before the handover: back to waiting with the reason; the
+// next attempt starts by itself after a pause, no button.
+menu.syncPaused = false; menu.syncState = "binding"; menu.syncBinding = true
+binder.terminate(); binder.waitUntilExit(); menu.engine = nil; menu.clearPrompt()
+menu.note = "Шлюз не ответил вовремя."; menu.bindingFailed()
+check(menu.syncState == "sign_in" && !menu.syncBinding && menu.syncContinue.isHidden && !menu.syncOpen.isHidden
+      && menu.detail.stringValue.contains("Шлюз не ответил вовремя.") && menu.detail.stringValue.contains("попробует ещё раз сам"), menu.detail.stringValue)
+menu.applySync("connected", code: nil)
+check(menu.syncState == "sign_in" && !menu.syncBinding && menu.syncRetryAt != nil, "a pause before the next attempt")
+menu.applySync("attention", code: "OFFICIAL_SERVICE_NOT_STARTED")
+check(menu.syncActions.isHidden && !menu.mainActions.isHidden && menu.detail.stringValue == gatewaySetupMessage("OFFICIAL_SERVICE_NOT_STARTED"), menu.detail.stringValue)
+menu.applySync("ready", code: nil)
+check(menu.syncActions.isHidden && menu.syncNotice == nil && menu.syncState == nil)
+menu.syncChecking = true
+let oldPoll = menu.syncEpoch
+_ = menu.windowShouldClose(menu.window); menu.show()
+menu.finishPoll(oldPoll,state:"connected",code:nil)
+check(!menu.syncBinding && menu.engine == nil)
+menu.applySync(nil,code:nil)
+check(menu.detail.stringValue.contains("Не удалось запустить"))
+menu.applySync("sign_in",code:nil)
+menu.cancelSync(); menu.show(); menu.applySync("connected",code:nil); menu.bindingFailed()
+check(menu.syncState == nil && menu.syncPaused && menu.engine == nil)
 let scope = LoginScope(site:"gateway.invalid",pin:"fixture",realm:"otp")
 let other = LoginScope(site:"gateway.invalid",pin:"fixture",realm:"other")
 // First use must expose entry before gateway/network setup, without persisting
@@ -116,6 +165,81 @@ check(menu.book.accounts.first?.scope == scope && menu.book.accounts.first?.user
 check(menu.loginDraft.stringValue.isEmpty)
 waiting.terminate(); waiting.waitUntilExit(); menu.engine=nil; menu.input=nil
 try menu.book.set(nil,for:scope); menu.activeScope=nil; menu.refresh()
+// Saved password. The gateway asks the Indeed code, then the account password
+// (the text of the second question is RADIUS's own). The window shows only
+// «Код Indeed»; Router sends the password itself and asks it only when unknown.
+var shown: [String] = []
+func exchange(_ messages: [[String:Any]], answers: [String] = []) throws -> [String] {
+    let p = Process(); p.executableURL = URL(fileURLWithPath:"/bin/sleep"); p.arguments = ["30"]; try p.run()
+    let channel = Pipe(); menu.engine = p; menu.input = channel.fileHandleForWriting
+    var typed = answers; shown = []
+    for m in messages {
+        menu.event(m, p)
+        guard menu.requestKind == "secret" else { continue }
+        shown.append(menu.promptLabel.stringValue)
+        if !typed.isEmpty { if !menu.remember.isHidden { menu.remember.state = .on }; menu.secret.stringValue = typed.removeFirst(); menu.answer() }
+    }
+    try channel.fileHandleForWriting.close(); menu.input = nil
+    let data = try channel.fileHandleForReading.readToEnd() ?? Data()
+    p.terminate(); p.waitUntilExit(); menu.engine = nil; menu.clearPrompt()
+    return data.split(separator: 10).map { try! JSONDecoder().decode(String.self, from: Data($0)) }
+}
+func idle() {
+#if CVR_SELECTIVE_TUN
+    menu.connectionFailure = nil; menu.connectionFailureCode = nil; menu.connectionPhase = .idle
+#endif
+}
+let ask: [String:Any] = ["request":"username", "site":scope.site, "pin":scope.pin, "realm":scope.realm,"transport":"ssl"]
+let code: [String:Any] = ["request":"secret","prompt":"Enter Indeed code","factor":"otp"]
+let pass: [String:Any] = ["request":"secret","prompt":"Account password","factor":"password"]
+let unknown: [String:Any] = ["request":"secret","prompt":"Recovery challenge","factor":"unknown"]
+let login = [ask,code,pass]
+menu.loginDraft.stringValue = "pw-user"
+check(menu.prepareLogin())
+var sent = try exchange(login, answers:["111111","dummy"])
+check(sent == ["pw-user","111111","dummy"] && menu.passwords.read(scope,"pw-user") == nil)
+menu.event(["stage":"authenticated"],Process())
+check(menu.passwords.read(scope,"pw-user")?.password == "dummy")
+sent = try exchange(login,answers:["222222"])
+check(sent == ["pw-user","222222","dummy"] && shown.count == 1)
+menu.event(["stage":"failed","code":"TimeoutError"],Process()); idle()
+check(menu.passwords.read(scope,"pw-user") != nil)
+sent = try exchange([ask,code,code,pass],answers:["111111","222222"])
+check(sent == ["pw-user","111111","222222"] && shown.count == 3)
+let repeatCode: [String:Any] = ["request":"secret","prompt":"Enter Indeed code","factor":"otp_retry"]
+sent = try exchange([ask,code,repeatCode,pass],answers:["111111","222222"])
+check(sent == ["pw-user","111111","222222","dummy"] && shown.last == "Введите новый одноразовый код")
+let ambiguous: [String:Any] = ["request":"secret","prompt":"password:","factor":"ambiguous_after_otp"]
+sent = try exchange([ask,code,ambiguous,pass],answers:["111111","222222"])
+check(sent == ["pw-user","111111","222222"] && shown[1].contains("password:") && shown.last == "Рабочий пароль" && !menu.passwordAttempt.canRemember)
+menu.event(["stage":"failed","code":"MFA_REPEAT_STOPPED"],Process())
+check(menu.note.contains("Вход остановлен")); idle()
+sent = try exchange([ask,unknown,pass],answers:["response"])
+check(sent == ["pw-user","response"] && shown[0].contains("Recovery challenge"))
+sent = try exchange([ask,pass],answers:[])
+check(sent == ["pw-user"],"wrong ordinal")
+var changed = pass; changed["prompt"]="Domain password"
+sent = try exchange([ask,code,changed],answers:["111111"])
+check(sent == ["pw-user","111111"],"changed prompt")
+sent = try exchange(login,answers:["111111"])
+check(sent.last == "dummy")
+menu.event(["stage":"failed","code":"AUTHENTICATION_REJECTED"],Process()); idle()
+check(menu.passwords.read(scope,"pw-user") == nil)
+let blocked = "rejected." + passwordKey(scope,"pw-user")
+check(UserDefaults.standard.bool(forKey:blocked))
+sent = try exchange(login,answers:["333333","replacement"])
+menu.event(["stage":"authenticated"],Process())
+check(!UserDefaults.standard.bool(forKey:blocked))
+menu.forgetPassword()
+check(menu.passwords.read(scope,"pw-user") == nil)
+UserDefaults.standard.removeObject(forKey:blocked)
+let oldSound = menu.soundEnabled
+let item = NSMenuItem()
+menu.toggleSound(item); check(menu.soundEnabled != oldSound)
+menu.toggleSound(item); check(menu.soundEnabled == oldSound)
+check(NSSound(named:NSSound.Name("Glass")) != nil)
+print("PASS cancellation, stale poll, visible trust, single handoff, OTP repeat, ambiguity, Keychain consent, rejection, forget and sound preference")
+try menu.book.set(nil,for:scope); menu.activeScope=nil; menu.refresh()
 check(!menu.loginDraft.isHidden)
 menu.method.selectedSegment=1; menu.changeMethod()
 let browserPrepared = menu.prepareLogin()
@@ -132,7 +256,7 @@ check(!menu.loginDraft.isHidden && menu.loginDraft.stringValue == "updated-user"
 menu.loginDraft.stringValue="replacement-user"; let editedPrepared = menu.prepareLogin(); check(editedPrepared)
 check(menu.book.accounts.first(where:{$0.scope == scope})?.username == "updated-user")
 menu.event(["stage":"failed","code":"OFFICIAL_SERVICE_NOT_STARTED"],Process())
-check(menu.note.contains("Check Point сообщил") && menu.attemptLogin == nil)
+check(menu.note.contains("Check Point сообщил") && menu.attemptLogin == nil, menu.note + " | " + String(describing: menu.attemptLogin))
 check(menu.book.accounts.first(where:{$0.scope == scope})?.username == "updated-user")
 menu.editingLogin=false; menu.loginDraft.stringValue=""
 check(try! FileManager.default.attributesOfItem(atPath:menu.book.url.path)[.posixPermissions] as? Int == 0o600)

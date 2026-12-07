@@ -74,6 +74,10 @@ def dec(data, unscramble=True):
         return bytes(rev)
 
 
+class AuthenticationRejected(Exception):
+    pass
+
+
 class AuthHelper(object):
     '''
     Perform auth actions to obtain cookie in regular and Mobile Access (extender) mode.
@@ -175,7 +179,9 @@ class AuthHelper(object):
                 if not msg:
                     msg = rd.get("error_msg", "")
 
-            raise Exception("Authentication error: {} (code={})".format(msg, code))
+            if rd.get("is_authenticated") == "false" or rd.get("authn_status") in ("failed", "denied"):
+                raise AuthenticationRejected()
+            raise Exception("Incomplete authentication response")
         self.sid = rd.get("session_id")
         self.auth_exp = datetime.datetime.now() + datetime.timedelta(seconds=int(rd.get("active_key_timeout")))
         return dec(active_key)

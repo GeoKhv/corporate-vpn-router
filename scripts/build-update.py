@@ -73,13 +73,15 @@ if a.starter_https_aliases:
 framework=app/'Contents/Frameworks/Sparkle.framework';framework.parent.mkdir(exist_ok=True)
 if (a.sparkle/'Sparkle.framework').resolve() != (a.base_app/'Contents/Frameworks/Sparkle.framework').resolve():
  run('ditto',a.sparkle/'Sparkle.framework',framework)
-sources='Core MacOS DNS Lifecycle InstallTransaction FirstLaunch BetaInstall MenuComponents OfficialGUI MenuBeta BrowserRouter WorkSites SelectiveRouter ConnectionFlow Certificates CertificatePlan CertificateWizard TLSProbe Diagnostics Provisioning Updates main'.split()
+sources='Core MacOS DNS Lifecycle InstallTransaction FirstLaunch BetaInstall MenuComponents OfficialGUI CheckpointSync MenuBeta BrowserRouter WorkSites SelectiveRouter ConnectionFlow Certificates CertificatePlan CertificateWizard TLSProbe Diagnostics Provisioning Updates main'.split()
 run('swiftc','-D','CVR_MENU_BETA','-D','CVR_DEMO_SINGLE','-D','CVR_SELECTIVE_TUN','-D','CVR_UPDATES','-swift-version','5','-O','-target','arm64-apple-macos13.0','-module-cache-path',ROOT/'.build/module-cache','-F',a.sparkle,'-framework','Sparkle','-Xlinker','-rpath','-Xlinker','@executable_path/../Frameworks','-framework','AppKit','-framework','Network','-framework','Security',*[ROOT/'Sources'/(s+'.swift') for s in sources],'-o',app/'Contents/MacOS/CorporateVPNRouter')
 assert (ROOT/'Backend/connection_trace.py').read_bytes()==(res/'Engine/connection_trace.py').read_bytes()
 from report_terms import write_terms
 write_terms(ROOT,res/'ReportTerms.json')
-for name in ['trust.py','session.py','official_handoff.py','tls_policy.py','connection_resilience.py','browser_auth.py','sites.py','horizon_routes.py','proxy_supervisor.py','support_report.py','checkpoint_diagnostic.py','http_router.py','gateway_disconnect.py','ipsec_session.py']:
+for name in ['trust.py','session.py','official_handoff.py','tls_policy.py','connection_resilience.py','browser_auth.py','sites.py','horizon_routes.py','proxy_supervisor.py','support_report.py','checkpoint_sync.py','checkpoint_diagnostic.py','http_router.py','gateway_disconnect.py','ipsec_session.py']:
  shutil.copy2(ROOT/'Backend'/name,res/'Engine'/name)
+(res/'Connected.mp3').unlink(missing_ok=True)
+shutil.copy2(ROOT/'ThirdParty/cpyvpn/auth.py',res/'Engine/cpyvpn/auth.py')
 # Never silently inherit a test transport in a later normal build.
 (res/'Engine/cvr-ipsec').unlink(missing_ok=True)
 if a.ipsec_bridge:
@@ -178,7 +180,7 @@ d.update(CFBundleShortVersionString=a.version,CFBundleVersion=str(a.build),LSMin
  SUEnableAutomaticChecks=True,SUAutomaticallyUpdate=False,SUAllowsAutomaticUpdates=False,
  SUScheduledCheckInterval=86400,SUEnableSystemProfiling=False,SUShowReleaseNotes=False,
  SUVerifyUpdateBeforeExtraction=True,SURequireSignedFeed=True,SUSignedFeedFailureExpirationInterval=0,
- CVRRouteHelperSHA256=helper_sha,CVRRouteHelperBuild='0.3.20' if portable_helper else '0.3.10',CVRRouteHelperProtocol='0.3.0-alpha.3')
+ CVRRouteHelperSHA256=helper_sha,CVRRouteHelperBuild='0.3.52' if portable_helper else '0.3.10',CVRRouteHelperProtocol='0.3.0-alpha.3')
 info.write_bytes(plistlib.dumps(d,sort_keys=True))
 bundle.runtime_landmark(res/'Runtime')
 (res/'VERSION').write_text(a.version+'\n');(res/'INSTALLER_REVISION').write_text(a.version+'\n')
@@ -195,4 +197,7 @@ assert plistlib.loads(info.read_bytes())['CFBundleShortVersionString']==a.versio
 run(res/'Runtime/bin/python3.13','-I','-B','-c',
     'import runpy,sys; runpy.run_path(sys.argv[1], run_name="report_import_check")',
     res/'Engine/support_report.py')
+run(res/'Runtime/bin/python3.13','-I','-B','-c',
+    'import runpy,sys; runpy.run_path(sys.argv[1], run_name="sync_import_check")',
+    res/'Engine/checkpoint_sync.py')
 print(app)

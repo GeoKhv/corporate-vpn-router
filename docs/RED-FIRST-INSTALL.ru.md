@@ -1,8 +1,8 @@
 # Corporate VPN Router RED — установка с нуля на Mac
 
-Инструкция для коллег, которые впервые устанавливают RED. Актуальная сборка на 7 декабря 2026 года — **0.3.51 RED**. Рабочие адреса уже включены в комплект: вручную собирать список сайтов не нужно.
+Инструкция для коллег, которые впервые устанавливают RED. Актуальная сборка на 7 декабря 2026 года — **0.3.52 RED**. Рабочие адреса уже включены в комплект: вручную собирать список сайтов не нужно.
 
-[**Скачать RED — ZIP для Mac**](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.51/Corporate-VPN-Router-0.3.51-STARTER-work-sites-macOS-arm64.zip) · [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.51/Corporate-VPN-Router-0.3.51-STARTER-work-sites-macOS-arm64.zip.sha256) · [Страница проекта и новые версии](../README.md)
+[**Скачать RED — ZIP для Mac**](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.52/Corporate-VPN-Router-0.3.52-STARTER-work-sites-macOS-arm64.zip) · [SHA-256](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.52/Corporate-VPN-Router-0.3.52-STARTER-work-sites-macOS-arm64.zip.sha256) · [Страница проекта и новые версии](../README.md)
 
 ## 1. Перед установкой
 
@@ -13,7 +13,7 @@
 
 ## 2. Скачайте ZIP и откройте приложение
 
-1. Откройте ссылку [«Скачать RED — ZIP для Mac»](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.51/Corporate-VPN-Router-0.3.51-STARTER-work-sites-macOS-arm64.zip) в браузере.
+1. Откройте ссылку [«Скачать RED — ZIP для Mac»](https://github.com/GeoKhv/corporate-vpn-router/releases/download/starter-v0.3.52/Corporate-VPN-Router-0.3.52-STARTER-work-sites-macOS-arm64.zip) в браузере.
 2. В Finder откройте «Загрузки» (Downloads). Дважды щёлкните по ZIP, если браузер ещё не распаковал его.
 3. Откройте распакованное приложение Corporate VPN Router двойным щелчком. Переносить его в «Программы» (Applications) вручную необязательно: при запуске из «Загрузок» Router предложит установку сам. Если уже перенесли в Applications, откройте его там.
 
@@ -67,7 +67,9 @@ Router пока не имеет Developer ID и нотариального за�
 
 *Изображение из репозитория показывает интерфейс предыдущей RED-сборки 0.3.28. В текущей версии отдельные надписи и номер версии могут отличаться.*
 
-Если официальный Check Point в этот момент подключён, Router предложит переключить соединение. Нажмите **«Далее»**, если хотите перейти на Router; кнопка «Остаться в Check Point» отменяет переход. Во время переключения рабочий доступ ненадолго прервётся, после чего потребуется новый корпоративный вход.
+Если Check Point уже подключён, нажимайте **«Подключить»** только когда готовы переключиться. Router отключит Check Point и запросит новый вход. При первой синхронизации откройте Check Point, войдите и проверьте привязку шлюза. После сообщения о готовности нажмите «Продолжить». Кнопка «Отменить» останавливает попытку и повторы.
+
+На запросе рабочего пароля можно выбрать **«Сохранить пароль в Связке ключей»**. Router сохраняет его после успешной авторизации. Удалить запись можно кнопкой **«Забыть пароль»**. Если запрос или порядок факторов изменился, введите ответ вручную. Одноразовый код Router не сохраняет.
 
 <img src="screenshots/red-first-install/05-connect.svg" alt="Рабочий логин, Подключить, OTP или рабочий пароль и Продолжить" width="780">
 

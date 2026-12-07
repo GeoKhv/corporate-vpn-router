@@ -16,8 +16,10 @@ if a.public_desktop:
   p.error('Expected a canonical DNS name for --public-desktop')
  approved_bytes=(json.dumps({'desktop':a.public_desktop},sort_keys=True)+'\n').encode('ascii')
 res=a.private_reference/'Contents/Resources'; forbidden=[]
-refs=['DefaultWorkSites.json','ApprovedGateway.json','DefaultDomainMap.json','CertificateEndpoints.json','ApprovedCertificates/manifest.json']
+refs=['DefaultWorkSites.json','ApprovedGateway.json','CertificateEndpoints.json','ApprovedCertificates/manifest.json']
 if (res/'ApprovedSitePin.json').exists():refs.append('ApprovedSitePin.json')
+if (res/'DefaultDesktop.json').exists():forbidden.append(json.loads((res/'DefaultDesktop.json').read_bytes())['desktop'].encode())
+if (res/'StarterHTTPSAliases.json').exists():forbidden.extend(x.encode() for x in json.loads((res/'StarterHTTPSAliases.json').read_bytes())['hosts'])
 for name in refs:
  v=json.loads((res/name).read_text())
  def visit(x):
@@ -29,7 +31,8 @@ for name in refs:
    for y in x:visit(y)
  visit(v)
 # Include names allocated in the durable map, including hosts absent from root rules.
-for name in json.loads((res/'DefaultDomainMap.json').read_text())['names']:forbidden.append(name.encode())
+if (res/'DefaultDomainMap.json').exists():
+ for name in json.loads((res/'DefaultDomainMap.json').read_text())['names']:forbidden.append(name.encode())
 if a.rdp_host:forbidden.append(a.rdp_host.encode('ascii'))
 if a.public_desktop:forbidden.append(a.public_desktop.encode('ascii'))
 forbidden += [b'BEGIN PRIVATE KEY',b'BEGIN OPENSSH PRIVATE KEY',b'ghp_',b'github_pat_']

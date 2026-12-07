@@ -947,6 +947,7 @@ extension BetaMenu {
     }
 
     func applyPending(connectAfter:Bool) {
+        let initialEpoch = syncEpoch
         let p=sitesPanel
         guard !p.applying else{return}
         func report(_ text:String) {
@@ -966,7 +967,7 @@ extension BetaMenu {
             report(settingsWindow != nil && p.draft != active && p.draft != candidate
                 ? "Отложенные правила применены. В черновике остались неприменённые изменения."
                 : "Правила применены и сверены с помощником.")
-            if connectAfter {connect()}
+            if connectAfter && initialEpoch == syncEpoch {connect()}
         }
         if candidate == active || (candidate == nil && active == saved.profile) {
             // A previous save succeeded but the process exited before clearing pending.

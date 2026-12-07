@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 let helperUnavailableMessage = "Помощник маршрутов пока не ответил. После перезагрузки Mac запуск службы может занять несколько минут. Подождите и нажмите «Повторить проверку помощника». Для проверки права администратора не нужны."
 
@@ -242,4 +243,106 @@ func copyReportFile(_ url: URL, to pasteboard: NSPasteboard = .general) -> Bool 
     guard url.isFileURL, (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
     pasteboard.clearContents()
     return pasteboard.writeObjects([url as NSURL])
+}
+
+struct SavedPassword: Codable, Equatable {
+    let password: String
+    let prompt: String
+    let ordinal: Int
+}
+protocol PasswordStore: AnyObject {
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword?
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool
+    @discardableResult func remove(_ scope: LoginScope, _ user: String) -> Bool
+}
+func passwordKey(_ scope: LoginScope, _ user: String) -> String {
+    let bytes = try! JSONEncoder().encode([scope.site,scope.pin,scope.realm,user])
+    return SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined()
+}
+// Traditional macOS Keychain ACL. Trust only the calling executable.
+// An ad-hoc update may require a new macOS authorization.
+final class LoginKeychain: PasswordStore {
+    let service: String
+    init(service: String = "com.geokhv.corporate-vpn-router.login.v1") { self.service = service }
+    private func query(_ scope: LoginScope, _ user: String) -> [String:Any] {
+        [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service,
+         kSecAttrAccount as String:passwordKey(scope,user), kSecUseDataProtectionKeychain as String:false]
+    }
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword? {
+        var q = query(scope,user)
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary,&item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(SavedPassword.self,from:data)
+    }
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool {
+        var q = query(scope,user)
+        var app: SecTrustedApplication?, acl: SecAccess?
+        guard let data = try? JSONEncoder().encode(saved),
+              SecTrustedApplicationCreateFromPath(nil,&app) == errSecSuccess, let app,
+              SecAccessCreate("Corporate VPN Router" as CFString,[app] as CFArray,&acl) == errSecSuccess,
+              let acl else { return false }
+        q[kSecAttrAccess as String] = acl
+        q[kSecAttrLabel as String] = "Corporate VPN Router"
+        q[kSecValueData as String] = data
+        let result = SecItemAdd(q as CFDictionary,nil)
+        if result == errSecDuplicateItem {
+            return SecItemUpdate(query(scope,user) as CFDictionary,[kSecValueData as String:data] as CFDictionary) == errSecSuccess
+        }
+        return result == errSecSuccess
+    }
+    func remove(_ scope: LoginScope, _ user: String) -> Bool {
+        let result = SecItemDelete(query(scope,user) as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
+    }
+}
+
+final class MemoryPasswords: PasswordStore {
+    var items = [String: SavedPassword]()
+    func read(_ scope: LoginScope, _ user: String) -> SavedPassword? { items[passwordKey(scope,user)] }
+    func save(_ saved: SavedPassword, for scope: LoginScope, _ user: String) -> Bool { items[passwordKey(scope,user)] = saved; return true }
+    func remove(_ scope: LoginScope, _ user: String) -> Bool { items[passwordKey(scope,user)] = nil; return true }
+}
+
+enum SecretPromptKind { case password, code, unknown }
+
+struct PasswordAttempt {
+    var transport = ""
+    private(set) var ordinal = 0
+    private(set) var lastKind = SecretPromptKind.unknown
+    private(set) var retrying = false
+    private(set) var sentSaved = false
+    private(set) var passwordToStore: SavedPassword?
+    private var passwordPrompt: String?
+    private var previous: String?
+    private var uncertain = false
+
+    mutating func question(prompt: String, secret: Bool, factor: String?, read: () -> SavedPassword?) -> String? {
+        if secret && factor == "otp_retry" && ordinal == 1 && lastKind == .code && !uncertain {
+            retrying = true
+            return nil
+        }
+        ordinal += 1
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        retrying = previous == text
+        previous = text
+        let password = secret && factor == "password" && ["ssl","ipsec"].contains(transport)
+        lastKind = password ? .password : factor == "otp" ? .code : .unknown
+        if retrying || ordinal > 2 || lastKind == .unknown || (password && passwordPrompt != nil) {
+            uncertain = true
+            passwordToStore = nil
+        }
+        guard password, !uncertain else { return nil }
+        let identity = transport + "/" + prompt
+        passwordPrompt = identity
+        guard let saved = read(), saved.ordinal == ordinal, saved.prompt == identity, !saved.password.isEmpty else { return nil }
+        sentSaved = true
+        return saved.password
+    }
+    var canRemember: Bool { lastKind == .password && !uncertain && passwordPrompt != nil }
+    mutating func typed(value: String) {
+        guard canRemember, let prompt = passwordPrompt, !value.isEmpty else { return }
+        passwordToStore = SavedPassword(password:value,prompt:prompt,ordinal:ordinal)
+    }
 }

@@ -230,16 +230,28 @@ func command(_ executable:String,_ arguments:[String],timeout:TimeInterval = 8) 
     do { child=try spawn(executable,arguments,output:fds[1]) }
     catch { close(fds[0]);close(fds[1]);throw error }
     close(fds[1]);defer { close(fds[0]) }
-    _=fcntl(fds[0],F_SETFL,O_NONBLOCK)
+    guard fcntl(fds[0],F_SETFL,O_NONBLOCK) == 0 else { killCommand(child);throw HelperFailure("PIPE_FAILED") }
     var result=Data(),buffer=[UInt8](repeating:0,count:8192)
-    let end=Date().addingTimeInterval(timeout)
+    let end=ProcessInfo.processInfo.systemUptime+timeout
+    var pipeEvent=pollfd(fd:fds[0],events:Int16(POLLIN),revents:0)
     while true {
+        let left=end-ProcessInfo.processInfo.systemUptime
+        guard left>0 else { killCommand(child);throw HelperFailure("COMMAND_TIMEOUT") }
         let n=read(fds[0],&buffer,buffer.count)
         if n>0 { result.append(contentsOf:buffer.prefix(n)); if result.count>1048576 { killCommand(child);throw HelperFailure("COMMAND_OUTPUT_LIMIT") };continue }
-        if !child.isRunning { break }
-        if Date()>end { killCommand(child);throw HelperFailure("COMMAND_TIMEOUT") }
-        Thread.sleep(forTimeInterval:0.01)
+        if n==0 {
+            // EOF can precede exit. Keep the deadline even for a child that
+            // closes stdout early. Never wait synchronously on a live child.
+            if !child.isRunning { break }
+            usleep(250)
+        } else if errno==EAGAIN {
+            // Wake on data / EOF instead of paying a 10 ms sleep per spawn.
+            if poll(&pipeEvent,1,Int32(min(100,ceil(left*1000)))) < 0 && errno != EINTR {
+                killCommand(child);throw HelperFailure("PIPE_FAILED")
+            }
+        } else if errno != EINTR { killCommand(child);throw HelperFailure("PIPE_FAILED") }
     }
+    guard child.statusKnown else { throw HelperFailure("COMMAND_STATUS_UNKNOWN") }
     return (child.result,String(decoding:result,as:UTF8.self))
 }
 func processIdentity(_ pid: Int32) -> String {
@@ -643,7 +655,7 @@ final class Broker {
             var status:[String:Any] = ["ok":true,"version":helperBuild,"build":"0.3.10","active":lease != nil,"cleanupPending":!journal.isEmpty && lease==nil,"error":error ?? "", "approvedPorts":approvedPorts]
 #if CVR_PORTABLE_HELPER
             guard localPolicy != nil else { throw HelperFailure("LOCAL_POLICY_MISSING") }
-            status["build"] = "0.3.20"
+            status["build"] = "0.3.52"
             status["allowCheckPointStart"] = localPolicy?.allowCheckPointStart == true
             if let rules = localPolicy?.rules {
                 status["supportsSessionRules"] = true

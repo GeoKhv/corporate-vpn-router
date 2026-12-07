@@ -86,6 +86,9 @@ extension BetaMenu {
     }
 
     func selectiveChanged() {
+        if !syncStarted && !syncPaused && window?.isVisible == true && selective.helperAvailability.canConnect {
+            checkCheckpoint()
+        }
         // Only a successful preflight retry can retire a latched helper error.
         if connectionPhase == .failed, connectionFailureCode == "HELPER_UNAVAILABLE" || connectionFailureCode == "HELPER_CHECKFAILED",
            selective.helperAvailability.canConnect, selective.state == "stopped", selective.cleanupConfirmed,
@@ -115,6 +118,7 @@ extension BetaMenu {
             connectionPhase = .connected
             repairingAttempt = nil; repairTarget = nil
             health = .ready; stage = "Подключено"; note = "Рабочие маршруты подключены."
+            playConnectedSound()
             scheduleProxyCheck(attempt: connectionAttempt)
             monitorSystemDNS(attempt: connectionAttempt)
             if FileManager.default.fileExists(atPath:pendingURL.path) {
@@ -260,27 +264,38 @@ extension BetaMenu {
 
     @objc func checkSiteAddress() {
         guard connectionPhase == .connected, let profile = storedWork() else { return }
+        askSiteAddress(profile, value: checkHosts(profile).first ?? "",
+                       text: "Вставьте ссылку или имя сайта. Router проверит, получает ли macOS адрес этого сайта через VPN.")
+    }
+    // A sheet on Router's window: an app-modal alert of this menu bar app could
+    // open behind other windows and leave Router's window blocked.
+    private func askSiteAddress(_ profile: WorkProfile, value: String, text: String) {
+        guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Какой рабочий сайт не открывается?"
-        alert.informativeText = "Вставьте ссылку или имя сайта. Router проверит, получает ли macOS адрес этого сайта через VPN."
-        let field = NSTextField(string: checkHosts(profile).first ?? "")
+        alert.informativeText = text
+        let field = NSTextField(string: value)
         field.frame.size = NSSize(width: 360, height: 24)
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         alert.addButton(withTitle: "Проверить адрес")
         alert.addButton(withTitle: "Отмена")
-        while alert.runModal() == .alertFirstButtonReturn {
-            guard connectionPhase == .connected else { return }
+        show()
+        let originalAttempt = connectionAttempt
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, self.connectionPhase == .connected, self.connectionAttempt == originalAttempt else { return }
             let input = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = URLComponents(string: input.contains("://") ? input : "https://" + input)
             if let host = url?.host?.lowercased(), ["https", "http"].contains(url?.scheme?.lowercased() ?? ""),
                Configuration.validHost(host), profile.work(host) || profile.sites.contains(where: { $0.alias == host }) {
-                pendingPathCheck?.cancel()
-                monitorSystemDNS(attempt: connectionAttempt, requestedHost: host)
-                diagnose()
+                self.pendingPathCheck?.cancel()
+                self.monitorSystemDNS(attempt: self.connectionAttempt, requestedHost: host)
+                self.diagnose()
                 return
             }
-            alert.informativeText = "Укажите сайт из списка «Доступы» или его рабочий алиас."
+            DispatchQueue.main.async {
+                self.askSiteAddress(profile, value: input, text: "Укажите сайт из списка «Доступы» или его рабочий алиас.")
+            }
         }
     }
 

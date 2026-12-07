@@ -86,6 +86,16 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var enrollmentTimer: Timer?
     var activated: Bool { FileManager.default.fileExists(atPath: paths.data.appendingPathComponent("chrome-fixed-verified").path) }
     var editingLogin = false, attemptLogin: String?
+    // Saved password: typed once, kept only after the gateway accepts it.
+    let remember = NSButton(checkboxWithTitle:"Сохранить пароль в Связке ключей", target:nil, action:nil)
+    var loginForm = NSGridView(), forget = NSButton()
+    lazy var passwords: PasswordStore = { if paths.isTestRoot { return MemoryPasswords() }; return LoginKeychain() }()
+    var passwordUser: String?, passwordAttempt = PasswordAttempt(), requestPrompt = "", authTransport = ""
+    var syncEpoch = 0, syncPaused = false, syncStarted = false
+    var soundGeneration: Int?
+    var syncActions = NSStackView(), syncOpen = NSButton(), syncContinue = NSButton()
+    var syncState: String?, syncNotice: String?, syncFailure: String?, syncRetryAt: Date?, syncChecking = false, syncBinding = false
+    var connectedSound: NSSound?
     var checkButton = NSButton(), diagRows = [String:(NSImageView,NSTextField)]()
     #if CVR_SELECTIVE_TUN
     var logsButton = NSButton()
@@ -131,6 +141,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         menuCancel.isHidden = true
         menu.addItem(.separator())
         entry("Открыть Router", #selector(show), in: menu)
+        entry("Звук при подключении", #selector(toggleSound(_:)), in: menu).state = soundEnabled ? .on : .off
         entry("Доступы…", #selector(settings), in: menu)
         menu.addItem(.separator())
 #if CVR_UPDATES
@@ -197,6 +208,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         if !CommandLine.arguments.contains("--login") {
             show()
         }
+        if window.isVisible && !syncStarted { checkCheckpoint() }
 #if CVR_SELECTIVE_TUN
         StartupDiagnostics.shared.record("main_window_ready", paths.app.path)
         StartupHandoff.acknowledge(paths)
@@ -239,14 +251,24 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         method.selectedSegment = UserDefaults.standard.string(forKey:"lastSuccessfulAuthMethod") == "browser" ? 1 : 0; method.target = self; method.action = #selector(changeMethod)
         edit = NSButton(title: "Изменить", target: self, action: #selector(changeLogin))
         loginDraft.placeholderString = "Рабочий логин"
-        loginDraft.widthAnchor.constraint(equalToConstant: 250).isActive = true
+        loginDraft.widthAnchor.constraint(equalToConstant: 300).isActive = true
         loginDraft.target = self; loginDraft.action = #selector(toggle)
-        accountRow = NSStackView(views: [account, loginDraft, edit])
+        forget = NSButton(title:"Забыть пароль",target:self,action:#selector(forgetPassword))
+        accountRow = NSStackView(views: [account, edit, forget])
+        loginForm = NSGridView(views: [[NSTextField(labelWithString: "Логин"), loginDraft]])
+        loginForm.rowSpacing = 10; loginForm.columnSpacing = 12
+        loginForm.rowAlignment = .firstBaseline
+        loginForm.column(at: 0).xPlacement = .leading
+        // Keep the form at its own width, flush left like the buttons below.
+        loginForm.setContentHuggingPriority(.required, for: .horizontal)
         echo.target = self; echo.action = #selector(changeEcho)
         echo.state = UserDefaults.standard.bool(forKey: "disableCharacterEcho") ? .off : .on
         for field in [username, secret] {
             field.delegate = self; field.target = self; field.action = #selector(answer)
-            field.widthAnchor.constraint(equalToConstant: 280).isActive = true
+            field.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        }
+        for field in [loginDraft, username, secret] as [NSTextField] {
+            field.controlSize = .large; field.font = .systemFont(ofSize: 15)
         }
         username.placeholderString = "Логин"
         secretRow = NSStackView(views: [secret])
@@ -256,7 +278,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         useCode = NSButton(title:"Войти с кодом и паролем",target:self,action:#selector(fallbackToCode))
         let promptActions = NSStackView(views: [submit, leaveOfficial])
         promptActions.alignment = .centerY
-        promptBox = makeColumn([promptLabel, username, secretRow, promptActions], spacing:12)
+        promptBox = makeColumn([promptLabel, username, secretRow, remember, promptActions], spacing:12)
         primary = NSButton(title: "Подключить", target: self, action: #selector(toggle))
         primary.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
         primary.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -284,7 +306,13 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #endif
         footer.alignment = .centerX
         footer.setContentHuggingPriority(.required, for: .vertical)
-        var mainViews: [NSView] = [state, detail, setupBrowser, method, accountRow, promptBox, mainActions]
+        syncOpen = NSButton(title: "Открыть Check Point", target: self, action: #selector(openCheckpoint))
+        syncContinue = NSButton(title: "Продолжить", target: self, action: #selector(syncProceed))
+        syncContinue.bezelColor = .systemGreen; syncContinue.keyEquivalent = "\r"
+        for button in [syncOpen, syncContinue] { button.controlSize = .large; button.font = .systemFont(ofSize: 15, weight: .semibold) }
+        syncActions = NSStackView(views: [syncOpen, syncContinue, NSButton(title:"Отменить",target:self,action:#selector(cancelSync))])
+        syncActions.isHidden = true
+        var mainViews: [NSView] = [state, detail, syncActions, setupBrowser, method, accountRow, loginForm, promptBox, mainActions]
         #if CVR_SELECTIVE_TUN
         siteHelpButton.title = "Не открывается рабочий сайт? Проверить адрес…"
         siteHelpButton.target = self
@@ -319,7 +347,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         #if CVR_UPDATES
         if !edit && applyAllTCPMigrationIfNeeded(connectAfterward:false) { return }
         if !edit && applyBundledRuleIfNeeded(connectAfterward:false) { return }
-        if Bundle.main.object(forInfoDictionaryKey:"CVRRouteHelperBuild") as? String == "0.3.20",
+        if Bundle.main.object(forInfoDictionaryKey:"CVRRouteHelperBuild") as? String == "0.3.52",
            selective.helperAvailability.needsInstallation || selective.helperAvailability.canConnect {
             configureLocalHelper(edit: edit)
             return
@@ -496,11 +524,16 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        if !syncPaused && (!syncStarted || syncState == "sign_in") { checkCheckpoint() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if sender == window { hiddenByUser = true; secret.hideEcho() }
+        if sender == window {
+            hiddenByUser = true; secret.hideEcho()
+            if syncBinding { cancelSync() }
+            else { invalidateSyncPoll(); syncStarted = false }
+        }
         sender.orderOut(nil)
         return false
     }
@@ -534,18 +567,19 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             note = "При следующем входе выберите другой ключ или аккаунт на странице провайдера."
         } else {
             editingLogin = true
-            loginDraft.stringValue = displayedAccount()?.username ?? ""
-            note = "Введите логин для следующего подключения."
+            let who = displayedAccount()
+            loginDraft.stringValue = who?.username ?? ""
+            note = "Измените логин. Новый логин сохранится после успешного входа."
         }
         refresh()
         if !browserMode && engine == nil { window.makeFirstResponder(loginDraft) }
     }
     func prepareLogin() -> Bool {
         attemptLogin = nil
-        guard !browserMode, displayedAccount() == nil || editingLogin else { return true }
+        guard !browserMode, !syncBinding, displayedAccount() == nil || editingLogin else { return true }
         let value = loginDraft.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
-            note = "Введите рабочий логин. Пароль и код будут запрошены после проверки шлюза."
+            note = "Введите рабочий логин."
             refresh(); show(); window.makeFirstResponder(loginDraft); return false
         }
         // Memory-only draft. Send only after the verified gateway requests its
@@ -587,16 +621,34 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             displayedNote = proxy.text
         }
         #endif
+        if syncBinding && !attemptRunning {
+            let epoch = syncEpoch
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.syncEpoch == epoch, !self.attemptRunning else { return }
+                self.bindingFailed()
+            }
+        }
+        let syncing = syncState != nil && (requestKind == nil || requestKind == "switch_official")
+        if syncing {
+            displayedStage = "Синхронизация с Check Point"
+            displayedNote = syncMessage
+            displayedHealth = syncState == "binding" ? .waiting : syncState == "done" ? .ready : .idle
+        } else if !attemptRunning, let syncNotice {
+            displayedNote = syncNotice
+        }
         label.stringValue = displayedStage; detail.stringValue = displayedNote; statusIcon.image = displayedHealth.dot()
         let who = displayedAccount()
         let enterLogin = !browserMode && engine == nil && (who == nil || editingLogin)
         loginDraft.isHidden = !enterLogin
-        account.stringValue = enterLogin ? "Пользователь" : "Пользователь · " + (pendingLogin ?? who?.username ?? (browserMode ? "выбирается в браузере" : "ожидает проверки шлюза"))
+        account.stringValue = "Пользователь · " + (pendingLogin ?? who?.username ?? (browserMode ? "выбирается в браузере" : "ожидает проверки шлюза"))
         edit.isHidden = who == nil || enterLogin; edit.isEnabled = engine == nil || health == .ready
+        forget.isHidden = browserMode || who == nil || enterLogin || engine != nil
+        forget.isEnabled = !attemptRunning
         method.isEnabled = engine == nil; primary.isEnabled = !stopping
         let switching = requestKind == "switch_official"
         method.isHidden = switching
-        accountRow.isHidden = switching
+        accountRow.isHidden = switching || enterLogin
+        loginForm.isHidden = switching || !enterLogin
         mainActions.isHidden = switching
         echo.isHidden = switching
 #if CVR_SELECTIVE_TUN
@@ -617,11 +669,15 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #else
         primary.title = engine == nil ? "Подключить" : (health == .ready ? "Отключить рабочий туннель" : "Отменить вход")
 #endif
-        primary.bezelColor = primary.title == "Подключить" && primary.isEnabled ? .systemGreen : nil
+        primary.bezelColor = ["Подключить", "Переподключиться"].contains(primary.title) && primary.isEnabled ? .systemGreen : nil
         useCode.isHidden = !browserMode || engine != nil || health == .ready
         if switching { setupBrowser.isHidden = true }
         leaveOfficial.isHidden = !switching
         refreshMenuActions(); promptBox.isHidden = requestKind == nil
+        syncActions.isHidden = !syncing
+        syncOpen.isHidden = syncState != "sign_in"
+        syncContinue.isHidden = syncState != "done"
+        if syncing { for view in [method, accountRow, loginForm, mainActions, setupBrowser, promptBox, echo] as [NSView] { view.isHidden = true } }
         item.button?.image = displayedHealth.dot()
         item.button?.title = " " + displayedHealth.menuTitle; item.button?.toolTip = "Corporate VPN Router · " + displayedStage
         item.button?.setAccessibilityLabel("Corporate VPN Router · " + displayedStage)
@@ -721,11 +777,14 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #endif
     }
     func clearPrompt() {
+        remember.isHidden = true; remember.state = .off; requestPrompt = ""
         secret.hideEcho(); _ = secret.abortEditing(); _ = username.abortEditing(); requestKind = nil; username.stringValue = ""; secret.stringValue = ""
         submit.keyEquivalent = ""; leaveOfficial.keyEquivalent = ""
         promptLabel.stringValue = ""; promptBox?.isHidden = true
     }
     func stop(_ reason: String) {
+        pauseSync()
+        passwordUser = nil; passwordAttempt = PasswordAttempt()
 #if CVR_SELECTIVE_TUN
         reconnectRequested = false
         if connectionPhase != .failed { connectionPhase = .stopping; connectionNotice = reason }
@@ -756,17 +815,20 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         case "username":
             value = username.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !value.isEmpty else { return }
-            pendingLogin = value
+            pendingLogin = value; beginPasswordAttempt(user: value)
         case "switch_official":
             stage = "Переключение на Router"
             note = "Router отключает Check Point и готовит вход."
             value = "accept"
         case "trust": value = "accept"
-        default: value = secret.stringValue
+        default:
+            value = secret.stringValue
+            if kind == "secret" && remember.state == .on { passwordAttempt.typed(value:value) }
         }
         clearPrompt(); refresh(); reply(value)
     }
     func connect(){
+        if !syncBinding { pauseSync() }
 #if CVR_UPDATES
         guard updates?.preparing != true, !terminationPending else { return }
 #endif
@@ -804,7 +866,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         guard connectionPhase == .preparingRoutes, selective.awaitingTunnel, engine == nil else { return }
         connectionPhase = .authenticating; journal("ssl", "start")
 #endif
-        generation+=1; stopping=false; findings=[:]; httpsProbe=[:]; pendingLogin=nil; activeScope=nil; clearPrompt();let g=generation;let p=Process(),rx=Pipe(),tx=Pipe()
+        generation+=1; stopping=false; findings=[:]; httpsProbe=[:]; pendingLogin=nil; activeScope=nil; passwordUser=nil; passwordAttempt=PasswordAttempt(); clearPrompt();let g=generation;let p=Process(),rx=Pipe(),tx=Pipe()
         let resources=self.resources
         p.executableURL=resources.appendingPathComponent("Runtime/bin/python3.13")
         p.arguments=["-I","-B","-u",resources.appendingPathComponent("Engine/session.py").path]
@@ -843,6 +905,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             DispatchQueue.main.async{[weak self] in guard let self=self,self.generation==g else{return}
                 self.engine=nil; self.sitesPanel.gatewaySuffixes=[]; self.updateSearchSource();try? self.input?.close();self.input=nil
                 self.clearPrompt(); self.pendingLogin=nil; self.attemptLogin=nil; self.stopping=false
+                self.passwordUser=nil; self.passwordAttempt=PasswordAttempt()
 #if CVR_SELECTIVE_TUN
                 self.journal("ssl", "exit", code: "EXIT_" + String(p.terminationStatus))
                 if self.connectionPhase != .failed && self.connectionPhase != .stopping && self.connectionPhase != .idle {
@@ -906,19 +969,63 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             }
             guard ["trust","username","challenge","secret","switch_official","gateway_fingerprint"].contains(kind) else { stop("Неизвестный запрос шлюза."); return }
             if kind == "username" {
+                if syncBinding { pauseSync() }
                 guard !browserMode, let site = msg["site"] as? String, let pin = msg["pin"] as? String,
                       let realm = msg["realm"] as? String else { stop("Не указан профиль входа."); return }
                 let scope = LoginScope(site: site, pin: pin, realm: realm)
                 activeScope = scope
+                authTransport = msg["transport"] as? String ?? ""
                 if let value = attemptLogin {
-                    attemptLogin = nil; pendingLogin = value; reply(value); refresh(); return
+                    attemptLogin = nil; pendingLogin = value; beginPasswordAttempt(user: value)
+                    reply(value); refresh(); return
                 }
                 if let stored = book.accounts.first(where: { $0.scope == scope }) {
+                    beginPasswordAttempt(user: stored.username)
                     reply(stored.username); refresh(); return
                 }
             }
-            requestKind = kind
+            if (kind == "secret" || kind == "challenge"), !browserMode, let user = passwordUser, let scope = activeScope {
+                let store = passwords, key = passwordKey(scope,user)
+                let blocked = UserDefaults.standard.bool(forKey:"rejected." + key)
+                var attempt = passwordAttempt
+                let value = attempt.question(prompt:msg["prompt"] as? String ?? "",secret:kind == "secret",factor:msg["factor"] as? String) {
+                    blocked ? nil : store.read(scope,user)
+                }
+                guard self.engine === p, !stopping, p.isRunning else { return }
+                passwordAttempt = attempt
+                if let value {
+                    note = "Пароль отправлен. Ждём ответа шлюза."
+                    reply(value); refresh(); return
+                }
+                if attempt.sentSaved && (attempt.retrying || attempt.lastKind != .code) { discardPassword(scope,user) }
+            }
+            if kind == "switch_official" && syncBinding {
+                // The gateway is bound by now: say so on the same screen, then hand over.
+                requestKind = kind; syncState = "done"; refresh(); show()
+                window.makeFirstResponder(syncContinue)
+                return
+            }
+            if kind == "switch_official" {
+                // «Подключить» already asked for it: Router switches Check Point off
+                // and goes straight on to the login, with no extra screen.
+                stage = "Переключение на Router"
+                note = "Router отключает Check Point и готовит вход."
+                reply("accept"); refresh(); return
+            }
+            requestKind = kind; requestPrompt = msg["prompt"] as? String ?? ""
             promptLabel.stringValue = (kind == "trust" ? "Подтвердите привязку к шлюзу\n" : "") + (msg["prompt"] as? String ?? "")
+            if kind == "secret" || kind == "challenge" {
+                let tracked = passwordUser != nil && !browserMode
+                let asked: SecretPromptKind = tracked ? passwordAttempt.lastKind : .unknown
+                remember.isHidden = !tracked || !passwordAttempt.canRemember
+                remember.state = .off
+                if msg["factor"] as? String == "ambiguous_after_otp" {
+                    promptLabel.stringValue = "После кода Indeed пришёл запрос «password:». Тип ответа не подтверждён. Если не уверены, отмените вход."
+                    secret.placeholderString = "Ответ вручную"
+                } else {
+                    presentSecretPrompt(asked, retry: tracked && passwordAttempt.retrying)
+                }
+            }
             username.isHidden = kind != "username"; secretRow.isHidden = ["username","trust","switch_official"].contains(kind)
             let switching = kind == "switch_official"
             promptLabel.isHidden = switching
@@ -933,7 +1040,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             submit.keyEquivalent = switching ? "\r" : ""
             leaveOfficial.keyEquivalent = switching ? "\u{1b}" : ""
             submit.bezelStyle = .rounded
-            submit.bezelColor = switching ? .controlAccentColor : nil
+            submit.bezelColor = .systemGreen
             if !switching { window.setContentSize(NSSize(width:570,height:446)) }
             refresh()
             // The gateway asks for input seconds after "Подключить"; by then the
@@ -970,10 +1077,17 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         case "authenticated":
             mark(1,.ready,"шлюз принял вход"); stage = "Открытие туннеля"; note = "Ожидаем готовность туннеля и корпоративный DNS."
             if let scope = activeScope, let pendingLogin {
+                let previous = book.accounts.first(where: { $0.scope == scope })?.username
                 do { try book.set(pendingLogin, for: scope); editingLogin = false; loginDraft.stringValue = "" }
                 catch { note = "Шлюз принял вход, но сохранить логин не удалось." }
+                if let previous, previous != pendingLogin { passwords.remove(scope, previous) }
             }
-            pendingLogin = nil
+            if !browserMode, let scope = activeScope, let user = passwordUser, let password = passwordAttempt.passwordToStore {
+                if passwords.save(password, for:scope, user) {
+                    UserDefaults.standard.removeObject(forKey:"rejected." + passwordKey(scope,user))
+                } else { note = "Вход подтверждён. Сохранить пароль в Связке ключей не удалось." }
+            }
+            pendingLogin = nil; passwordUser = nil; passwordAttempt = PasswordAttempt()
         case "ssl_dataplane_connected": mark(2,.waiting,"TLS открыт, ожидаем SLIM")
         case "socks_starting":
             sitesPanel.gatewaySuffixes = msg["search_domains"] as? [String] ?? []
@@ -992,6 +1106,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #if !CVR_SELECTIVE_TUN
             health = .ready; stage = "Подключено"
             note = "SOCKS5h доступен на 127.0.0.1:1090."
+            playConnectedSound()
 #endif
         case "traffic":
             let new = msg["counters"] as? [String:Int] ?? [:]
@@ -1003,8 +1118,12 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         case "failed":
             clearPrompt(); attemptLogin = nil
             let code = msg["code"] as? String ?? ""
+            let refused = code == "AUTHENTICATION_REJECTED"
+            let passwordRefused = refused && passwordAttempt.sentSaved && passwordAttempt.lastKind != .code
+            if passwordRefused, let scope = activeScope, let user = passwordUser { discardPassword(scope,user) }
 
-            let reasons = ["OFFICIAL_VPN_NOT_IDLE":"Отключите официальный VPN.", "SOCKS_PORT_OCCUPIED":"Порт 1090 занят.",
+            let reasons = ["MFA_REPEAT_STOPPED":"Вход остановлен. После кода снова пришёл тот же запрос. Не повторяйте ввод. Проверьте способ входа или используйте Passkey.",
+                           "OFFICIAL_VPN_NOT_IDLE":"Отключите официальный VPN.", "SOCKS_PORT_OCCUPIED":"Порт 1090 занят.",
                            "BROWSER_PORT_UNAVAILABLE":"Порт возврата 7779 занят другим приложением. Освободите его или выберите OTP + пароль.",
                            "OFFICIAL_GUI_HANDOFF_FAILED":"Не удалось штатно закрыть GUI Check Point или порт 7779 занят посторонним процессом.",
                            "OFFICIAL_DISCONNECT_FAILED":"Официальный VPN не подтвердил отключение. Повторите переключение.",
@@ -1028,9 +1147,13 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                            "TRANSPORT_LOST":"Соединение потеряно. Для восстановления войдите снова.",
                            "SSLCertVerificationError":"Ошибка проверки сертификата шлюза.", "SAVED_SITE_OR_PIN_CHANGED":"Изменилась привязка к шлюзу. Вход заблокирован."]
             note = gatewaySetupMessage(code) ?? reasons[code] ?? ("Подключение закрыто (" + code + ").")
+            if passwordRefused {
+                note = "Шлюз отклонил вход. Автоподстановка пароля отключена."
+            } else if refused { note = "Шлюз отклонил вход. Перед новой попыткой проверьте способ входа и состояние учётной записи." }
             if code == "SSL_SESSION_REFUSED", let serverCode = msg["server_code"] as? Int {
                 note += " Код шлюза: \(serverCode). Подробности — в отчёте диагностики."
             }
+            passwordUser = nil; passwordAttempt = PasswordAttempt()
             let index = findings[checks[0]]?.health != .ready ? 0 : findings[checks[1]]?.health != .ready ? 1 : findings[checks[2]]?.health != .ready ? 2 : 3
             mark(index,.error,code); health = .error; stage = "Ошибка"
 #if CVR_SELECTIVE_TUN
@@ -1052,5 +1175,46 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         default: return
         }
         refresh()
+    }
+    func presentSecretPrompt(_ asked: SecretPromptKind, retry: Bool = false) {
+        let title: String
+        switch asked {
+        case .password: title = "Рабочий пароль"
+        case .code: title = retry ? "Введите новый одноразовый код" : "Одноразовый код"
+        case .unknown:
+            let raw = requestPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            title = ["password:", "password", "пароль:", "пароль"].contains(raw.lowercased()) ? "Пароль" :
+                (raw.isEmpty ? "Введите ответ" : raw)
+        }
+        promptLabel.stringValue = title
+        secret.placeholderString = asked == .code ? "Код" : asked == .password || title == "Пароль" ? "Пароль" : "Ответ"
+    }
+    func beginPasswordAttempt(user: String) {
+        guard !browserMode else { return }
+        passwordUser = user
+        passwordAttempt = PasswordAttempt()
+        passwordAttempt.transport = authTransport
+    }
+    @discardableResult func discardPassword(_ scope:LoginScope,_ user:String) -> Bool {
+        UserDefaults.standard.set(true,forKey:"rejected." + passwordKey(scope,user))
+        return passwords.remove(scope,user)
+    }
+    @objc func forgetPassword() {
+        guard !attemptRunning, !browserMode, let who = displayedAccount() else { return }
+        note = discardPassword(who.scope,who.username) ? "Пароль удалён. Введите его при следующем входе." :
+            "Автоподстановка отключена. Не удалось удалить запись из Связки ключей."
+        refresh()
+    }
+    var soundEnabled: Bool { !UserDefaults.standard.bool(forKey:"muteConnectedSound") }
+    @objc func toggleSound(_ sender:NSMenuItem) {
+        UserDefaults.standard.set(soundEnabled,forKey:"muteConnectedSound")
+        sender.state = soundEnabled ? .on : .off
+    }
+    func playConnectedSound() {
+        guard soundGeneration != generation else { return }
+        soundGeneration = generation
+        guard soundEnabled, !paths.isTestRoot else { return }
+        connectedSound = NSSound(named:NSSound.Name("Glass"))
+        connectedSound?.play()
     }
 }

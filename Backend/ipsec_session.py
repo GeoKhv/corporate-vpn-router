@@ -103,6 +103,21 @@ def socks_ready(adapter):
     return True
 
 
+def independent_prompt(snapshot, prompt):
+    try:
+        options = snapshot.find('login_options_list')
+        if not isinstance(options, dict) or not options:
+            return False
+        for option in options.values():
+            for factor in option['factors'].values():
+                labels = factor.get('custom_display_labels') or {}
+                if prompt.strip().casefold() == labels.get('password', '').strip().casefold():
+                    return False
+        return True
+    except (AttributeError, KeyError, TypeError):
+        return False
+
+
 def run_ipsec(address, snapshot, username, realm, utils, cfg, adapter, request, status, state):
     """Bounded pipe protocol and packet relay; all cleanup runs on failure/cancel."""
     proc = None
@@ -183,7 +198,10 @@ def run_ipsec(address, snapshot, username, realm, utils, cfg, adapter, request, 
                                 prompt = fields.get('prompt')
                                 if not isinstance(prompt, str):
                                     raise Refused('IPSEC_CONTROL_INVALID')
-                                value = request('secret', prompt)
+                                # The bridge replaces generic "password:" with a positional
+                                # label. A repeated OTP can therefore look like a password.
+                                # Never infer a factor from a substituted display label.
+                                value = request('secret' if independent_prompt(snapshot, prompt) else 'challenge', prompt)
                                 reply(value)
                                 del value
                                 deadline = time.monotonic() + 60
@@ -225,6 +243,8 @@ def run_ipsec(address, snapshot, username, realm, utils, cfg, adapter, request, 
                                 deadline = time.monotonic() + 15
                                 status(stage)
                             elif stage == 'failed':
+                                if verified and not authenticated and msg.get('detail') == 'Authentication failed':
+                                    raise Refused('AUTHENTICATION_REJECTED')
                                 status('ipsec_error', server_words=diagnostic_words(msg.get('detail')))
                                 raise Refused('IPSEC_FAILED')
                             elif stage == 'disconnected':

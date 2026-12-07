@@ -19,7 +19,7 @@ import Foundation
         }
         localPolicy = try policy([domain], desktop)
         let status = try Broker().request(["op":"status"], owner: UUID())
-        precondition(status["build"] as? String == "0.3.20")
+        precondition(status["build"] as? String == "0.3.52")
         precondition(systemDNSMismatch("", slot: 2))
         precondition(systemDNSMismatch("ip_address: 192.0.2.3", slot: 2))
         precondition(!systemDNSMismatch("name: work.invalid\nip_address: 198.18.75.2\nipv6_address: fdc7:7652:9a10:0075:0:0:0:2", slot: 2))

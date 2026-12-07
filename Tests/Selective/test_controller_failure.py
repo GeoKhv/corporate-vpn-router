@@ -86,6 +86,8 @@ async def test(mode):
                 if op == 'begin' and mode == 'partial_begin':
                     assert kwargs['rdpSlot'] == 7 and kwargs['ports'] == [443]
                     raise RuntimeError('FIXTURE_PARTIAL_BEGIN')
+                if op == 'route' and mode == 'route_failure' and calls.count('route') == 2:
+                    raise RuntimeError('FIXTURE_ROUTE_FAILED')
                 if op == 'publish' and mode == 'publish_failure':
                     raise RuntimeError('FIXTURE_PUBLISH_FAILED')
                 if op == 'heartbeat':
@@ -123,6 +125,14 @@ async def test(mode):
             await stop_event.wait()
 
         async def front(cfg, stage, stop, *, route_installer, ready):
+            if mode in ('route_failure', 'route_cancel'):
+                import ipaddress
+                for slot in range(2, 9):
+                    await route_installer([ipaddress.ip_address(f'198.18.75.{slot}'),ipaddress.ip_address(f'fdc7:7652:9a10:75::{slot}')])
+                    if slot == 3 and mode == 'route_cancel':
+                        os.write(write_fd,b'cancel\n')
+                        while not stop(): await original_sleep(0)
+                        return
             if mode == 'slow_dns_start':
                 for _ in range(200):
                     await original_sleep(0)
@@ -157,7 +167,7 @@ async def test(mode):
             errors = [e for e in events if e['state'] == 'error']
             assert errors and errors[0]['message'] == cause, events
         else:
-            assert mode in ('cancel_login', 'recover_then_cancel'), mode
+            assert mode in ('cancel_login', 'recover_then_cancel','route_cancel'), mode
         if mode == 'recover_then_cancel':
             assert calls.count('ensureCheckPointService') == 1
             states = [event['state'] for event in events]
@@ -170,6 +180,8 @@ async def test(mode):
             assert calls.count('begin') == calls.count('stop') == 1, calls
             assert 'status' in calls[calls.index('stop') + 1:], calls
             assert not (stage / 'trial-input.json').exists()
+            if mode in ('route_failure','route_cancel'):
+                assert calls.count('route') == 2 and 'publish' not in calls and 'ready' not in [e['state'] for e in events]
             if mode == 'dns_before_publish':
                 assert 'publish' not in calls
             if mode == 'dns_live':
@@ -186,7 +198,7 @@ async def test(mode):
 
 test_dns_addresses()
 for mode in ('pending_on_open', 'cancel_login', 'recover_then_cancel', 'dns_preflight', 'dns_after_mfa', 'dns_before_publish', 'dns_live', 'slow_dns_start',
-             'scoped_session', 'partial_begin', 'publish_failure', 'transport_failure', 'cleanup_pending', 'missing_status'):
+             'route_failure', 'route_cancel', 'scoped_session', 'partial_begin', 'publish_failure', 'transport_failure', 'cleanup_pending', 'missing_status'):
     asyncio.run(test(mode))
 print('PASS DNS overlap IPv4/IPv6 and scoped resolvers, no routes on cancellation or preflight failure, '
       'partial begin, publish and transport failures, independent cleanup status and pending/unknown block')

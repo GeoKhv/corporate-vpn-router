@@ -24,11 +24,68 @@ def request(kind,prompt, **fields):
     answer=json.loads(line)
     if not isinstance(answer,str): raise Refused('INPUT_CANCELLED')
     return answer
+def factor_role(label):
+    import re
+    if not isinstance(label, str):
+        return 'unknown'
+    value = label.strip().rstrip(':').strip().casefold()
+    if value in {'account password', 'domain password', 'windows password', 'рабочий пароль',
+                 'доменный пароль', 'enter your account password', 'enter account password',
+                 'введите рабочий пароль'}:
+        return 'password'
+    if (value.startswith('otp from your indeed') or value in {'otp', 'one-time password', 'one-time code', 'одноразовый код', 'код indeed'}
+            or re.fullmatch(r'(enter |введите )?(indeed )?(otp|code|код|токен)( indeed)?', value)):
+        return 'otp'
+    return 'unknown'
+
+
+class FactorRequests:
+    """Only classify a verified realm with two distinct, explicit labels.
+    A dynamic request must independently agree. No retry advances a factor.
+    """
+    def __init__(self, realm, user, transport):
+        self.user, self.transport = user, transport
+        factors = realm.get('factors', {})
+        self.roles = [factor_role((factors.get(str(i), {}).get('custom_display_labels') or {}).get('password')) for i in range(2)]
+        self.index = 0
+        self.reprompted = False
+        self.indeed = (factors.get('0', {}).get('custom_display_labels') or {}).get('password', '')
+        self.indeed = isinstance(self.indeed, str) and self.indeed.strip().casefold().startswith('otp from your indeed')
+        self.uncertain = sorted(self.roles) != ['otp', 'password']
+
+    def __call__(self, kind, prompt):
+        role = factor_role(prompt)
+        # In this SSL profile a repeated RADIUS OTP challenge can literally
+        # read "password:". It never authorizes Keychain access or advances
+        # the factor. Only a later positive transition can do that.
+        if (not self.uncertain and self.transport == 'ssl' and self.index == 1
+                and self.roles == ['otp', 'password'] and kind == 'secret'
+                and (role == 'otp' or (self.indeed and isinstance(prompt, str)
+                                       and prompt.strip().casefold() == 'password:'))):
+            if self.reprompted:
+                raise Refused('MFA_REPEAT_STOPPED')
+            self.reprompted = True
+            # A bare password: is not evidence of either factor. Show it
+            # manually and invalidate the saved prompt/ordinal for this login.
+            return request(kind, prompt, factor='otp_retry' if role == 'otp' else 'ambiguous_after_otp')
+        # Some CCC realms return a transition confirmation as the new
+        # challenge. Require the exact account, OTP predecessor and a
+        # separately advertised, explicit account-password factor.
+        if (self.transport == 'ssl' and self.index == 1 and self.roles == ['otp', 'password']
+                and isinstance(prompt, str) and prompt.strip().casefold() == f'User {self.user} authenticated by Radius authentication'.casefold()):
+            role = 'password'
+        if self.index >= 2 or role != self.roles[self.index] or kind != 'secret':
+            self.uncertain = True
+        self.index += 1
+        return request(kind, prompt, factor='unknown' if self.uncertain else role)
+
+
 class PrivateUI:
     def print_header(self, header): pass
     # Every dynamic challenge is secret, including SMS prompts via ask_str.
-    def ask_str(self,prompt): return request('challenge',prompt)
-    def ask_pwd(self,prompt): return request('secret',prompt)
+    ask = staticmethod(request)
+    def ask_str(self,prompt): return self.ask('challenge',prompt)
+    def ask_pwd(self,prompt): return self.ask('secret',prompt)
     def wait_input(self,values): return values
     def ask_sel(self,*args): raise Refused('AMBIGUOUS_REALM')
 def approve(receipt):
@@ -359,7 +416,8 @@ def main():
         os='Darwin',ct='TRAC',force_logout=False,cookies=None,support_saml=browser)
     try:
         status('gateway_capabilities')
-        session=auth.SNXAuth(options,PrivateUI())
+        ui = PrivateUI()
+        session=auth.SNXAuth(options,ui)
     except Exception as error:
         if browser:
             raise Refused('BROWSER_CAPABILITY_UNKNOWN') from error
@@ -406,15 +464,19 @@ def main():
             # Supply the explicit UserPass username. Prompt strings and subsequent
             # challenges never determine which value can be remembered.
             options.user = request('username', 'Логин', site=receipt['site'],
-                                   pin=receipt['ca_sha256'], realm=realm['id'])
+                                   pin=receipt['ca_sha256'], realm=realm['id'], transport=transport)
             if not options.user.strip():
                 raise Refused('USERNAME_REQUIRED')
+            ui.ask = FactorRequests(realm, options.user, transport)
             if transport == 'ipsec':
                 snapshot = gateway_snapshot(utils, cfg, address)
                 run_ipsec(address, snapshot, options.user, realm['id'], utils, cfg,
-                          PacketVNA(), request, status, STATE)
+                          PacketVNA(), ui.ask, status, STATE)
                 return
-            session.init()
+            try:
+                session.init()
+            except auth.AuthenticationRejected:
+                raise Refused('AUTHENTICATION_REJECTED') from None
         status('authenticated')
         session.auth_obj.login=session.auth_obj.pwd=None
         status('ranges_request')
