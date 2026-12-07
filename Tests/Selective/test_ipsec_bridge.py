@@ -42,7 +42,7 @@ class BridgeTests(unittest.TestCase):
     t=threading.Thread(target=traffic);t.start();workers.append(t)
    replies=iter(['fixture-otp','fixture-password'])
    utils=SimpleNamespace(do_ccc_request=lambda *a,**k:SimpleNamespace(serialize=lambda:'settings-response'))
-   snapshot=SimpleNamespace(serialize=lambda:'gateway-snapshot')
+   snapshot=SimpleNamespace(find=lambda key:{'0':{'factors':{}}},serialize=lambda:'gateway-snapshot')
    with patch.object(ip,'BINARY',binary),patch.object(adapter,'up',up),patch.object(ip,'socks_ready',return_value=True):
     with self.assertRaisesRegex(Refused,'IPSEC_FAILED'):
      ip.run_ipsec('192.0.2.1',snapshot,'fixture-user','fixture-realm',utils,None,adapter,lambda *a:next(replies),status,state)
@@ -60,7 +60,7 @@ class BridgeTests(unittest.TestCase):
    def cancel(*a):raise Refused('INPUT_CANCELLED')
    with patch.object(ip,'BINARY',binary),patch.object(ip.subprocess,'Popen',side_effect=track):
     with self.assertRaisesRegex(Refused,'INPUT_CANCELLED'):
-     ip.run_ipsec('192.0.2.1',SimpleNamespace(serialize=lambda:'snapshot'),'fixture','realm',None,None,adapter,cancel,lambda *a,**k:None,state)
+     ip.run_ipsec('192.0.2.1',SimpleNamespace(find=lambda key:{'0':{'factors':{}}},serialize=lambda:'snapshot'),'fixture','realm',None,None,adapter,cancel,lambda *a,**k:None,state)
    self.assertEqual(len(children),1);self.assertIsNotNone(children[0].poll());self.assertEqual(adapter.dev.sock.fileno(),-1)
  def test_rpc_cannot_inject_request_or_change_destination(self):
   for sid in ('x) :bad (x','x\ny','',None):

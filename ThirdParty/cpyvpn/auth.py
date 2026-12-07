@@ -74,6 +74,29 @@ def dec(data, unscramble=True):
         return bytes(rev)
 
 
+def ccc_context(rd, login):
+    """Projection of SSL CCC only. No free-form value leaves this function."""
+    def category(key, allowed):
+        if key not in rd:
+            return 'absent'
+        v = rd[key]
+        return v if isinstance(v, str) and v in allowed else 'other'
+    account = rd.get('username')
+    identity = ('absent' if not account else 'same' if isinstance(account, str)
+                and login and account.casefold() == login.casefold() else 'different')
+    return dict(status=category('authn_status', ('continue','done','failed','denied')),
+                authenticated=category('is_authenticated', ('true','false')),
+                state=category('authentication_state', ('challenge','failed_attempt','new_factor')),
+                account=identity,
+                error=any(rd.get(k) not in (None, '', '0', 0) for k in
+                          ('error_message','error_msg','error_id','error_code')),
+                factor_hint=any(k in rd for k in ('factor','factor_id','factor_index','factor_type',
+                                                 'current_factor','next_factor','msg_obj','authn_state')),
+                extra=any(k not in ('authn_status','is_authenticated','authentication_state','username',
+                                    'error_message','error_msg','error_id','error_code','prompt','session_id',
+                                    'active_key','active_key_timeout','server_fingerprint','server_cn') for k in rd))
+
+
 class AuthenticationRejected(Exception):
     pass
 
@@ -95,7 +118,6 @@ class AuthHelper(object):
         self.ui = ui
         self.opts = opts
         self.sid = self.auth_exp = None
-        self._factor_idx = 0
 
     def _make_req_data(self):
         hnode = hashlib.md5(hex(uuid.getnode()).encode()).hexdigest()
@@ -141,16 +163,15 @@ class AuthHelper(object):
 
         rd = utils.do_ccc_request(url, data=body).find("ResponseData")
 
-        if rd.get("authn_status") == "continue":
-            self._factor_idx += 1
-            cft = self.realm\
-            .get("factors", {})\
-            .get(str(self._factor_idx), {})\
-            .get("factor_type", None)
-
-            prompt = dec(rd.get("prompt"))
-            ui_func = self.ui.ask_str if "sms" == cft else self.ui.ask_pwd
-            quser_input = ui_func(prompt)
+        # CCC can continue the same factor. Only pass bounded protocol facts
+        # to the UI policy, never the response, session or credential material.
+        status = rd.get("authn_status")
+        observer = getattr(self.ui, "ccc_response", None)
+        if observer:
+            observer(ccc_context(rd, self.login))
+        if status == "continue":
+            prompt = dec(rd.get("prompt") or "")
+            quser_input = self.ui.ask_pwd(prompt)
             user_input = self.ui.wait_input([quser_input])[0]
 
             sid = rd.get("session_id")
@@ -172,14 +193,7 @@ class AuthHelper(object):
         active_key = rd.get("active_key", "")
         auth_ok = rd.get("is_authenticated", "") == "true"
         if rd.get("authn_status", "") != "done" or  (not auth_ok) or (not active_key):
-            if not auth_ok:
-                msgenc = rd.get("error_message", "")
-                code = rd.get("error_code", "")
-                msg = dec(msgenc)
-                if not msg:
-                    msg = rd.get("error_msg", "")
-
-            if rd.get("is_authenticated") == "false" or rd.get("authn_status") in ("failed", "denied"):
+            if status in ("failed", "denied") or (status == "done" and rd.get("is_authenticated") == "false"):
                 raise AuthenticationRejected()
             raise Exception("Incomplete authentication response")
         self.sid = rd.get("session_id")

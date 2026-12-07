@@ -39,51 +39,81 @@ def factor_role(label):
     return 'unknown'
 
 
+def mfa_event(name):
+    # Only fixed categories from ccc_context and the policy below. Opt in
+    # for the lifetime of one diagnostic launch, using the bounded journal.
+    if os.environ.get('CVR_MFA_DIAGNOSTICS') == '1':
+        print(json.dumps({'transport_event':'mfa_' + name}), flush=True)
+
+
 class FactorRequests:
-    """Only classify a verified realm with two distinct, explicit labels.
-    A dynamic request must independently agree. No retry advances a factor.
-    """
+    """The initial prompt is a ClientHello label. Subsequent SSL prompts
+    are dynamic CCC challenges. Never advance by counting responses."""
     def __init__(self, realm, user, transport):
         self.user, self.transport = user, transport
         factors = realm.get('factors', {})
-        self.roles = [factor_role((factors.get(str(i), {}).get('custom_display_labels') or {}).get('password')) for i in range(2)]
-        self.index = 0
+        labels = [(factors.get(str(i), {}).get('custom_display_labels') or {}).get('password') for i in range(2)]
+        self.roles = [factor_role(label) for label in labels]
+        self.indeed = isinstance(labels[0], str) and labels[0].strip().casefold().startswith('otp from your indeed')
+        self.uncertain = (sorted(self.roles) != ['otp','password'] or set(factors) != {'0','1'}
+                          or any(f.get('factor_type') != 'password' for f in factors.values()))
+        self.current = None
         self.reprompted = False
-        self.indeed = (factors.get('0', {}).get('custom_display_labels') or {}).get('password', '')
-        self.indeed = isinstance(self.indeed, str) and self.indeed.strip().casefold().startswith('otp from your indeed')
-        self.uncertain = sorted(self.roles) != ['otp', 'password']
+        self.context = None
+        mfa_event('ssl' if transport == 'ssl' else 'ipsec')
+
+    def ccc_response(self, context):
+        self.context = context
+        for key in ('status','authenticated','state','account'):
+            mfa_event(key + '_' + context[key])
+        for key in ('error','factor_hint','extra'):
+            if context[key]:
+                mfa_event(key)
 
     def __call__(self, kind, prompt):
+        ctx, self.context = self.context, None
         role = factor_role(prompt)
-        # In this SSL profile a repeated RADIUS OTP challenge can literally
-        # read "password:". It never authorizes Keychain access or advances
-        # the factor. Only a later positive transition can do that.
-        if (not self.uncertain and self.transport == 'ssl' and self.index == 1
-                and self.roles == ['otp', 'password'] and kind == 'secret'
-                and (role == 'otp' or (self.indeed and isinstance(prompt, str)
-                                       and prompt.strip().casefold() == 'password:'))):
-            if self.reprompted:
-                raise Refused('MFA_REPEAT_STOPPED')
-            self.reprompted = True
-            # A bare password: is not evidence of either factor. Show it
-            # manually and invalidate the saved prompt/ordinal for this login.
-            return request(kind, prompt, factor='otp_retry' if role == 'otp' else 'ambiguous_after_otp')
-        # Some CCC realms return a transition confirmation as the new
-        # challenge. Require the exact account, OTP predecessor and a
-        # separately advertised, explicit account-password factor.
-        if (self.transport == 'ssl' and self.index == 1 and self.roles == ['otp', 'password']
-                and isinstance(prompt, str) and prompt.strip().casefold() == f'User {self.user} authenticated by Radius authentication'.casefold()):
-            role = 'password'
-        if self.index >= 2 or role != self.roles[self.index] or kind != 'secret':
+        text = prompt.strip().casefold() if isinstance(prompt, str) else ''
+        generic = text in ('password', 'password:')
+        radius = bool(self.user) and text.removesuffix('.') == f'User {self.user} authenticated by Radius authentication'.casefold()
+        mfa_event('prompt_' + ('radius_ok' if radius else 'generic' if generic else
+                              'radius_other' if 'radius' in text else role))
+        first = self.current is None
+        if self.uncertain or kind != 'secret' or self.transport != 'ssl':
+            factor = 'unknown'
+        elif first:
+            factor = role if ctx is None and role == self.roles[0] else 'unknown'
+        elif not ctx or ctx['status'] != 'continue' or ctx['authenticated'] not in ('absent','false') or (
+                ctx['account'] == 'different' or ctx['factor_hint'] or ctx['state'] == 'other'):
+            factor = 'unknown'
+        elif self.current == 'otp' and self.roles == ['otp','password']:
+            if role == 'otp' or (generic and self.indeed):
+                if self.reprompted:
+                    raise Refused('MFA_REPEAT_STOPPED')
+                self.reprompted = True
+                factor = ('otp_retry' if role == 'otp' and ctx['state'] != 'new_factor'
+                          else 'ambiguous_after_otp' if generic else 'unknown')
+            elif (radius or role == 'password') and not ctx['error'] and ctx['state'] == 'absent':
+                factor = 'password'
+            else:
+                factor = 'unknown'
+        elif self.current == 'password' and self.roles == ['password','otp'] and role == 'otp':
+            factor = 'otp'
+        else:
+            factor = 'unknown'
+        if factor == 'unknown':
             self.uncertain = True
-        self.index += 1
-        return request(kind, prompt, factor='unknown' if self.uncertain else role)
+        if factor not in ('otp_retry','ambiguous_after_otp'):
+            self.current = factor
+        mfa_event('ask_' + factor)
+        return request(kind, prompt, factor=factor, indeed=self.indeed and factor in ('otp','otp_retry'))
 
 
 class PrivateUI:
     def print_header(self, header): pass
     # Every dynamic challenge is secret, including SMS prompts via ask_str.
     ask = staticmethod(request)
+    def ccc_response(self, context): self.ask.ccc_response(context)
     def ask_str(self,prompt): return self.ask('challenge',prompt)
     def ask_pwd(self,prompt): return self.ask('secret',prompt)
     def wait_input(self,values): return values

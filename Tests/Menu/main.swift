@@ -233,6 +233,23 @@ check(!UserDefaults.standard.bool(forKey:blocked))
 menu.forgetPassword()
 check(menu.passwords.read(scope,"pw-user") == nil)
 UserDefaults.standard.removeObject(forKey:blocked)
+// Optional serialized challenges produced by the real CCC decoder in test_factors.py.
+if let file = ProcessInfo.processInfo.environment["CVR_TEST_CCC_TRANSCRIPTS"] {
+    let wire = try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:file))) as! [[[String:Any]]]
+    let normal = [ask] + wire[0]
+    sent = try exchange(normal,answers:["111111","dummy"])
+    check(shown == ["Одноразовый код Indeed","Рабочий пароль"] && menu.passwords.read(scope,"pw-user") == nil)
+    menu.event(["stage":"authenticated"],Process())
+    sent = try exchange(normal,answers:["222222"])
+    check(sent == ["pw-user","222222","dummy"] && shown.count == 1)
+    sent = try exchange([ask] + wire[1],answers:["111111","222222"])
+    check(sent == ["pw-user","111111","222222","dummy"] && shown.last == "Введите новый код Indeed")
+    sent = try exchange([ask] + wire[2],answers:["111111","222222"])
+    check(sent == ["pw-user","111111","222222"] && shown.count == 3 && !menu.passwordAttempt.canRemember)
+    menu.forgetPassword()
+    UserDefaults.standard.removeObject(forKey:blocked)
+    print("PASS decoded CCC through AppKit, initial save, saved reply, OTP retry and ambiguous password")
+}
 let oldSound = menu.soundEnabled
 let item = NSMenuItem()
 menu.toggleSound(item); check(menu.soundEnabled != oldSound)

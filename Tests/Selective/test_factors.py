@@ -1,55 +1,101 @@
-"""Controlled MFA transcripts only. No live login or saved credentials."""
-import sys
+"""Synthetic wire exchange. Only the HTTP boundary and the human are replaced."""
+import contextlib, io, json, os, sys
 from pathlib import Path
-from unittest.mock import patch
 from types import SimpleNamespace
+from unittest.mock import patch
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
-sys.path.append(str(Path(__file__).resolve().parents[2] / "ThirdParty"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / 'ThirdParty'))
 import session
-from ipsec_session import independent_prompt
-from cpyvpn import auth
-
-def realm(*labels):
-    return {'factors':{str(i):{'factor_type':'password','custom_display_labels':{'password':v}}
-                       for i,v in enumerate(labels)}}
+from ipsec_session import bridge_capabilities
+from cpyvpn import auth, utils
+from cpyvpn.cfg import CPRR
 
 otp, password = 'OTP from your Indeed', 'Domain password'
 radius = 'User FIXTURE authenticated by Radius authentication'
-def transcript(labels, questions, transport='ssl'):
-    flow = session.FactorRequests(realm(*labels), 'fixture', transport)
-    with patch.object(session, 'request', side_effect=lambda kind,prompt,factor:factor):
-        return [flow('secret',x) for x in questions]
+def profile(labels):
+    return dict(id='test', show_realm='1', factors={
+        str(i):dict(factor_type='password', custom_display_labels=dict(password=v))
+        for i,v in enumerate(labels)})
 
-assert transcript([otp,password],[otp,radius]) == ['otp','password']
-assert transcript([otp,password],[otp,otp,password]) == ['otp','otp_retry','password']
-assert transcript([otp,password],[otp,'password:',radius]) == ['otp','ambiguous_after_otp','password']
-for repeat in (otp, 'password:'):
-    flow = session.FactorRequests(realm(otp,password), 'fixture', 'ssl')
-    with patch.object(session, 'request', return_value='fixture') as send:
-        flow('secret',otp)
-        flow('secret',repeat)
-        try: flow('secret',repeat)
-        except session.Refused as exc: assert str(exc) == 'MFA_REPEAT_STOPPED'
-        else: raise AssertionError('continued repeated challenge')
-        assert send.call_count == 2
-assert transcript(['OTP',password],['OTP','Password:']) == ['otp','unknown']
-assert transcript([otp,password],[otp,'Recovery code',password]) == ['otp','unknown','unknown']
-assert transcript([otp,password],[otp,radius.replace('FIXTURE','OTHER')]) == ['otp','unknown']
-assert transcript([password,otp],[password,otp]) == ['password','otp']
-assert transcript([password,otp],[password,password]) == ['password','unknown']
-assert transcript([otp,password],[otp,radius],'ipsec') == ['otp','unknown']
-assert transcript([otp,password],[otp,password],'ipsec') == ['otp','password']
-assert transcript(['Password','Password'],[otp,password]) == ['unknown','unknown']
-snap = SimpleNamespace(find=lambda key:{'0':realm(otp,password)})
-assert not independent_prompt(snap,password) and independent_prompt(snap,'Enter your account password')
-assert not independent_prompt(None,password)
-with patch.object(auth.utils,'do_ccc_request') as send:
-    send.return_value.find.return_value={'authn_status':'failed','is_authenticated':'false'}
-    try: auth.AuthHelper(('TRAC','Darwin'))._extract_ac('fixture','')
-    except auth.AuthenticationRejected: pass
-    else: raise AssertionError('missing rejection signal')
-    send.side_effect=TimeoutError()
-    try: auth.AuthHelper(('TRAC','Darwin'))._extract_ac('fixture','')
-    except TimeoutError: pass
-    else: raise AssertionError('misclassified timeout')
-print('PASS explicit factors, repeated OTP/password, reversed order, unknown, RADIUS, IPsec fallback, refusal and timeout')
+def challenge(text, **extra):
+    return dict(authn_status='continue', prompt=auth.enc(text), is_authenticated='false', **extra)
+
+done = dict(authn_status='done', is_authenticated='true', active_key=auth.enc('fixture-only'),
+            active_key_timeout='60',session_id='final')
+denied = dict(authn_status='done', is_authenticated='false', error_message=auth.enc('fixture-denied'))
+
+transcripts = []
+def exchange(responses, expected, labels=(otp,password), failure=None, cancel=False):
+    wire = []
+    questions, sent, observations = [], [], io.StringIO()
+    realm = profile(labels)
+    hello = dict(login_options_data=dict(login_options_list={'0':realm}))
+    def http(url, data, **kwargs):
+        packet = CPRR(data)
+        kind = packet.find('RequestHeader')['type']
+        body = packet.find('RequestData')
+        if kind == 'ClientHello':
+            rd = hello
+        else:
+            if not sent:
+                assert kind == 'UserPass' and body['selectedLoginOption'] == 'test'
+                sent.append(auth.dec(body['password']))
+            else:
+                assert kind == 'MultiChallange' and body['auth_session_id'] == 'transaction'+str(len(sent))
+                sent.append(auth.dec(body['user_input']))
+            rd = responses[len(sent)-1]
+            if isinstance(rd,Exception): raise rd
+            rd = dict(rd)
+            rd.setdefault('session_id','transaction'+str(len(sent)))
+        return CPRR({'CCCserverResponse':dict(ResponseHeader=dict(return_code='600'),ResponseData=rd)}).serialize()
+    def answer(kind, prompt, factor, indeed):
+        assert kind == 'secret'
+        wire.append(dict(request=kind, prompt=prompt, factor=factor, indeed=indeed))
+        questions.append(factor)
+        if cancel and len(questions)>1: raise session.Refused('INPUT_CANCELLED')
+        return 'manual-fixture'
+    opts = SimpleNamespace(server='gateway.invalid',mode='a',realm='test',ct='TRAC',os='Darwin',
+                           user='fixture',nocert=False)
+    with patch.object(auth.ssl_ctx,'check_ssl_mode'), patch.object(utils,'do_https_request',http), \
+         patch.object(session,'request',answer), patch.dict(os.environ,CVR_MFA_DIAGNOSTICS='1'), \
+         contextlib.redirect_stdout(observations):
+        ui = session.PrivateUI()
+        client = auth.SNXAuth(opts,ui)
+        ui.ask = session.FactorRequests(client.gw_info.realms[0],opts.user,'ssl')
+        try: client.init()
+        except Exception as exc:
+            if not failure or type(exc) is not failure: raise
+            if cancel: assert str(exc)=='INPUT_CANCELLED'
+        else: assert not failure and client.cookie == 'fixture-only'
+    assert questions == expected, questions
+    assert sent == ['manual-fixture'] * len(sent)
+    transcripts.append(wire)
+    assert len(sent)==len(responses)
+    for line in observations.getvalue().splitlines():
+        event = json.loads(line)
+        assert list(event)==['transport_event'] and event['transport_event'].startswith('mfa_')
+    for text in ('fixture','FIXTURE','transaction','password:',auth.enc(radius),'masked-value'):
+        assert text not in observations.getvalue()
+
+exchange([challenge(radius),done],['otp','password'])
+exchange([challenge(otp),challenge(radius),done],['otp','otp_retry','password'])
+exchange([challenge('password:'),challenge(radius),done],['otp','ambiguous_after_otp','password'])
+exchange([challenge('password:'),challenge('password:')],['otp','ambiguous_after_otp'],failure=session.Refused)
+exchange([challenge('password:',authentication_state='failed_attempt'),denied],
+         ['otp','ambiguous_after_otp'],failure=auth.AuthenticationRejected)
+exchange([challenge(radius),denied],['otp','password'],failure=auth.AuthenticationRejected)
+exchange([challenge(radius)],['otp','password'],failure=session.Refused,cancel=True)
+exchange([TimeoutError()],['otp'],failure=TimeoutError)
+exchange([dict(is_authenticated='false')],['otp'],failure=Exception)
+for invalid in [challenge('Recovery challenge'),challenge(''),challenge(radius.replace('FIXTURE','other')),
+                challenge(radius,username='masked-value'),challenge(radius,error_code='1'),
+                challenge(radius,authentication_state='failed_attempt'),challenge(radius,factor_id='masked-value')]:
+    exchange([invalid,done],['otp','unknown'])
+exchange([challenge(otp),done],['password','otp'],labels=(password,otp))
+exchange([challenge(password),done],['unknown','unknown'],labels=('Password','Password'))
+snapshot = CPRR({'CCCserverResponse':dict(ResponseData=dict(login_options_list={'0':profile((otp,password))}))})
+assert password not in bridge_capabilities(snapshot) and password in snapshot.serialize()
+if len(sys.argv) == 3:
+    # Input to Tests/Menu. Contains only static, synthetic challenges.
+    Path(sys.argv[2]).write_text(json.dumps(transcripts[:3]))
+print('PASS CCC ClientHello, UserPass, MultiChallange, retry, ambiguity, cancellation, denial, timeout, diagnostics, IKE label isolation')

@@ -823,6 +823,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         case "trust": value = "accept"
         default:
             value = secret.stringValue
+            guard !value.isEmpty else { return }
             if kind == "secret" && remember.state == .on { passwordAttempt.typed(value:value) }
         }
         clearPrompt(); refresh(); reply(value)
@@ -875,6 +876,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         #if CVR_SELECTIVE_TUN
         guard let target = selective.attemptGateway else {
             failConnection("Не удалось подтвердить выбранный сайт Check Point.", code: "OFFICIAL_SELECTION_CHANGED"); return
+        }
+        if !browserMode && CommandLine.arguments.contains("--mfa-diagnostics") {
+            p.environment?["CVR_MFA_DIAGNOSTICS"] = "1"
         }
         p.environment?["CVR_ATTEMPT_GATEWAY"] = target
         p.environment?["CVR_CONNECTION_ATTEMPT"] = String(connectionAttempt)
@@ -994,6 +998,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 guard self.engine === p, !stopping, p.isRunning else { return }
                 passwordAttempt = attempt
                 if let value {
+#if CVR_SELECTIVE_TUN
+                    if CommandLine.arguments.contains("--mfa-diagnostics") { journal("ui","mfa_saved_reply") }
+#endif
                     note = "Пароль отправлен. Ждём ответа шлюза."
                     reply(value); refresh(); return
                 }
@@ -1019,7 +1026,13 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 let asked: SecretPromptKind = tracked ? passwordAttempt.lastKind : .unknown
                 remember.isHidden = !tracked || !passwordAttempt.canRemember
                 remember.state = .off
-                if msg["factor"] as? String == "ambiguous_after_otp" {
+                if authTransport == "ipsec" && ["password","password:"].contains(requestPrompt.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()) {
+                    promptLabel.stringValue = "IPsec запрашивает «password:». Не удалось отличить код от пароля. Если не уверены, отмените вход."
+                    secret.placeholderString = "Ответ вручную"
+                } else if asked == .code && msg["indeed"] as? Bool == true {
+                    promptLabel.stringValue = passwordAttempt.retrying ? "Введите новый код Indeed" : "Одноразовый код Indeed"
+                    secret.placeholderString = "Код Indeed"
+                } else if msg["factor"] as? String == "ambiguous_after_otp" {
                     promptLabel.stringValue = "После кода Indeed пришёл запрос «password:». Тип ответа не подтверждён. Если не уверены, отмените вход."
                     secret.placeholderString = "Ответ вручную"
                 } else {

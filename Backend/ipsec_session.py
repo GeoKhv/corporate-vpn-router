@@ -103,19 +103,21 @@ def socks_ready(adapter):
     return True
 
 
-def independent_prompt(snapshot, prompt):
-    try:
-        options = snapshot.find('login_options_list')
-        if not isinstance(options, dict) or not options:
-            return False
-        for option in options.values():
-            for factor in option['factors'].values():
-                labels = factor.get('custom_display_labels') or {}
-                if prompt.strip().casefold() == labels.get('password', '').strip().casefold():
-                    return False
-        return True
-    except (AttributeError, KeyError, TypeError):
-        return False
+def bridge_capabilities(snapshot):
+    # The pinned bridge substitutes a positional password label for a
+    # generic IKE prompt. Withhold those UI labels on the private copy
+    # only. Keep the authenticated capabilities and original realm intact.
+    from copy import deepcopy
+    copy = deepcopy(snapshot)
+    options = copy.find('login_options_list')
+    if not isinstance(options, dict) or not options:
+        raise Refused('IPSEC_CONTROL_INVALID')
+    for option in options.values():
+        for factor in option['factors'].values():
+            labels = factor.get('custom_display_labels')
+            if isinstance(labels, dict) and 'password' in labels:
+                labels['password'] = ''
+    return copy.serialize()
 
 
 def run_ipsec(address, snapshot, username, realm, utils, cfg, adapter, request, status, state):
@@ -156,7 +158,7 @@ def run_ipsec(address, snapshot, username, realm, utils, cfg, adapter, request, 
         proc = subprocess.Popen([str(BINARY)], pass_fds=(child.fileno(),),
             env={'CVR_PACKET_FD': str(child.fileno())}, start_new_session=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        config = dict(address=address, gateway_response=snapshot.serialize(), username=username, realm=realm)
+        config = dict(address=address, gateway_response=bridge_capabilities(snapshot), username=username, realm=realm)
         proc.stdin.write((json.dumps(config) + '\n').encode()); proc.stdin.flush()
         child.close()
         os.set_blocking(proc.stdout.fileno(), False)
@@ -198,10 +200,9 @@ def run_ipsec(address, snapshot, username, realm, utils, cfg, adapter, request, 
                                 prompt = fields.get('prompt')
                                 if not isinstance(prompt, str):
                                     raise Refused('IPSEC_CONTROL_INVALID')
-                                # The bridge replaces generic "password:" with a positional
-                                # label. A repeated OTP can therefore look like a password.
-                                # Never infer a factor from a substituted display label.
-                                value = request('secret' if independent_prompt(snapshot, prompt) else 'challenge', prompt)
+                                # No SSL semantics on this transport. The pinned bridge
+                                # does not expose the authenticated IKE state or message ID.
+                                value = request('challenge', prompt)
                                 reply(value)
                                 del value
                                 deadline = time.monotonic() + 60
