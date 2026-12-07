@@ -70,6 +70,26 @@ let paths = ProductPaths(root: folder.appendingPathComponent("Home").path, syste
 try paths.createData()
 let owner = BetaMenu(paths: paths)
 let driver = RouterUpdates(owner: owner)
+owner.updates = driver
+owner.window = owner.makeWindow("Router", 510, 362)
+owner.setupMain()
+owner.promptBox.isHidden = true
+owner.setupBrowser.isHidden = true
+owner.siteHelpButton.isHidden = true
+
+func checkButtonLayout() {
+    let content = owner.window.contentView!
+    content.layoutSubtreeIfNeeded()
+    let buttons = [driver.button, driver.installButton].filter { !$0.isHidden }
+    let frames = buttons.map { $0.convert($0.bounds, to: content) }
+    let row = frames.reduce(NSRect.null) { $0.union($1) }
+    require(abs(row.midX - content.bounds.midX) <= 1, "update buttons centered as a group: \(row) in \(content.bounds)")
+    if frames.count == 2 {
+        require(frames[0].maxX < frames[1].minX && abs(frames[0].midY - frames[1].midY) <= 1,
+                "check and install are separate and vertically aligned")
+    }
+}
+
 let background = args[0] == "background"
 if background { try offer(25) }
 driver.start(menu: NSMenu())
@@ -85,6 +105,7 @@ if background {
     }
     require(driver.button.title == "Проверить обновления", "idle button names its action")
     require(driver.resultLabel.stringValue.contains("проверено сегодня в "), "background success dates the result")
+    checkButtonLayout()
     try offer(26)
     driver.button.performClick(nil)
 } else {
@@ -100,6 +121,7 @@ if background {
 }
 waitFor("initial 0.3.26 offer") { driver.version == "0.3.26" && driver.foundReply != nil }
 require(driver.button.title == "Проверить обновления" && !driver.installButton.isHidden, "check and install remain distinct")
+checkButtonLayout()
 try offer(27)
 choose("Проверить снова", in: driver)
 waitFor("dialog replaces stale offer with 0.3.27") { driver.version == "0.3.27" && driver.foundReply != nil }
@@ -110,6 +132,7 @@ choose("Отмена", in: driver)
 waitFor("Cancel clears the offer and restores the check button") {
     driver.foundReply == nil && !driver.updater.sessionInProgress && driver.button.isEnabled
 }
+checkButtonLayout()
 driver.button.performClick(nil)
 waitFor("cancelled version can still be offered") { driver.version == "0.3.28" && driver.foundReply != nil }
 require(!driver.installationRequested && !driver.preparing && !driver.cleanupReady, "no installation authorized")

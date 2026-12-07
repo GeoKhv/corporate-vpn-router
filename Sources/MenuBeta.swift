@@ -274,7 +274,10 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         github.toolTip = "https://github.com/GeoKhv/corporate-vpn-router"
         let byline = NSStackView(views: [author, github, version]); byline.spacing = 3
         #if CVR_UPDATES
-        let updateControls = NSStackView(views: [updates!.button, updates!.installButton])
+        let updateControls = NSStackView()
+        updateControls.distribution = .gravityAreas
+        updateControls.setViews([updates!.button, updates!.installButton], in: .center)
+        updateControls.spacing = 8
         let footer = makeColumn([motto, byline, updateControls, updates!.resultLabel], spacing: 2)
 #else
         let footer = makeColumn([motto, byline], spacing: 1)

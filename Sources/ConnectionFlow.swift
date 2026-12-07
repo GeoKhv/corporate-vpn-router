@@ -86,6 +86,14 @@ extension BetaMenu {
     }
 
     func selectiveChanged() {
+        // Only a successful preflight retry can retire a latched helper error.
+        if connectionPhase == .failed, connectionFailureCode == "HELPER_UNAVAILABLE" || connectionFailureCode == "HELPER_CHECKFAILED",
+           selective.helperAvailability.canConnect, selective.state == "stopped", selective.cleanupConfirmed,
+           engine == nil, selective.process == nil {
+            connectionFailure = nil
+            connectionFailureCode = nil
+            connectionPhase = .idle
+        }
         journal("routes", selective.state, code: selective.failureCode)
         if applyingBundledRule { presentConnection(); return }
         #if CVR_UPDATES

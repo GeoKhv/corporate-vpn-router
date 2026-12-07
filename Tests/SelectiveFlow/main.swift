@@ -188,6 +188,19 @@ sys.stdin.read()
         check(authorizations == 0 && menu.engine == nil && menu.selective.process == nil,
               "Connect must never install/repair on \(availability)")
         check(menu.selective.cleanupConfirmed, "failed probe leaves network untouched")
+        if availability == .unavailable || availability == .checkFailed {
+            menu.installRouteHelper()
+            until { menu.selective.helperAvailability == availability }
+            check(menu.connectionPhase == .failed && menu.health == .error, "a failed recheck must keep the error visible")
+            menu.selective.inspectHelper = { _ in .ready }
+            menu.installRouteHelper()
+            until { menu.selective.helperAvailability == .ready }
+            check(menu.connectionPhase == .idle && menu.health == .idle && menu.connectionFailure == nil &&
+                  menu.connectionFailureCode == nil && menu.note == RouteHelperAvailability.ready.explanation,
+                  "a successful recheck must replace the stale helper error with the next step")
+            check(authorizations == 0 && menu.primary.isEnabled && menu.engine == nil && menu.selective.process == nil,
+                  "rechecking must leave the user ready to connect without starting a session or elevating")
+        }
     }
     for availability: RouteHelperAvailability in [.unavailable, .checkFailed, .ready] {
         menu.selective.inspectHelper = { _ in availability }
