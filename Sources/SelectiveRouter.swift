@@ -15,7 +15,7 @@ enum RouteHelperAvailability: String {
         case .unavailable: return helperUnavailableMessage
         case .previousSession: return "Помощник ещё обслуживает или очищает предыдущий сеанс. Дождитесь завершения и повторите проверку."
         case .desktopAvailable: return "При подключении macOS запросит разрешение на доступ к ПУРМС. Адрес уже настроен."
-        case .ready: return "Всё готово. Выберите способ входа и нажмите «Подключить»."
+        case .ready: return "Всё готово к подключению."
         case .checking: return "Проверка помощника маршрутов…"
         }
     }

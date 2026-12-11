@@ -111,7 +111,7 @@ sys.stdin.read()
     try JSONFile.write(["hosts":["wiki.work.example.invalid","jira.work.example.invalid","owa.work.example.invalid"]], to: paths.data.appendingPathComponent("certificate-endpoints.json"))
     try "import sys\nassert sys.flags.dont_write_bytecode\nfrom pathlib import Path\nprint({'owa.work.example.invalid':(('http:302' if '--https' in sys.argv else 'ok') if Path(__file__).resolve().parents[1].joinpath('repaired').exists() else 'missing'), 'wiki.work.example.invalid':'ok','jira.work.example.invalid':'http:401'}[sys.argv[1]])".write(
         to: res.appendingPathComponent("Engine/Selective/system_dns_check.py"), atomically: true, encoding: .utf8)
-    menu.method.selectedSegment = 0; menu.changeMethod()
+    menu.method.selectItem(at: 0); menu.changeMethod()
     func begin(_ scenario: String) throws {
         try scenario.write(to: res.appendingPathComponent("Engine/scenario"), atomically: true, encoding: .utf8)
         menu.loginDraft.stringValue = "fixture-user"; menu.toggle()
@@ -224,7 +224,7 @@ sys.stdin.read()
     check(SelectiveRouter.classifyReply(["ok":false,"error":"HELPER_UNAVAILABLE"]) == .unavailable, "XPC loss is temporary")
     menu.selective.inspectHelper = { _ in .ready }
     let handoffs = res.appendingPathComponent("Engine/handoffs")
-    menu.method.selectedSegment = 1; menu.changeMethod()
+    menu.method.selectItem(at: 1); menu.changeMethod()
     // «Подключить» is the consent: Check Point is switched off with no extra screen.
     try begin("handoff")
     until { fm.fileExists(atPath: handoffs.path) }
@@ -233,7 +233,7 @@ sys.stdin.read()
     until { menu.connectionPhase == .idle && menu.engine == nil && menu.selective.process == nil }
     try fm.removeItem(at: handoffs)
     check((!menu.accountRow.isHidden || !menu.loginForm.isHidden) && !menu.method.isHidden, "cancel restores connection controls")
-    menu.method.selectedSegment = 0; menu.changeMethod()
+    menu.method.selectItem(at: 0); menu.changeMethod()
     try begin("first")
     until { menu.requestKind == "trust" }
     let activations = res.appendingPathComponent("Engine/activations")

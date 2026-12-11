@@ -106,6 +106,10 @@ func checkButtonLayout() {
     let content = owner.window.contentView!
     content.layoutSubtreeIfNeeded()
     let buttons = [driver.button, driver.installButton].filter { !$0.isHidden }
+    if buttons.isEmpty {
+        require(driver.controls.isHidden, "idle update actions occupy no space")
+        return
+    }
     let frames = buttons.map { $0.convert($0.bounds, to: content) }
     let row = frames.reduce(NSRect.null) { $0.union($1) }
     require(abs(row.midX - content.bounds.midX) <= 1, "update buttons centered as a group: \(row) in \(content.bounds)")
@@ -130,19 +134,22 @@ if background {
     }
     require(driver.button.title == "Проверить обновления", "idle button names its action")
     require(driver.resultLabel.stringValue.contains("проверено сегодня в "), "background success dates the result")
+    require(driver.resultLabel.isHidden && driver.controls.isHidden, "successful background checks stay in the menu")
     checkButtonLayout()
+    require(owner.more.menu?.items.contains(driver.windowCheckItem) == true && driver.windowCheckItem.isEnabled,
+            "manual check is reachable in the window menu")
     try offer(26)
-    driver.button.performClick(nil)
+    NSApp.sendAction(driver.windowCheckItem.action!, to: driver.windowCheckItem.target, from: driver.windowCheckItem)
 } else {
     try offer(25)
-    driver.button.performClick(nil)
+    driver.check()
     require(driver.button.title == "Проверяем…", "immediate feedback on manual check")
     waitFor("dated result and available retry") {
         driver.button.title == "Проверить обновления" && driver.button.isEnabled &&
-        driver.resultLabel.stringValue.contains("Обновлений нет · проверено сегодня в ")
+        !driver.resultLabel.isHidden && driver.resultLabel.stringValue.contains("Обновлений нет · проверено сегодня в ")
     }
     try offer(26)
-    driver.button.performClick(nil)
+    driver.check()
 }
 waitFor("initial 0.3.26 offer") { driver.version == "0.3.26" && driver.foundReply != nil }
 require(driver.button.title == "Проверить обновления" && !driver.installButton.isHidden, "check and install remain distinct")
@@ -158,7 +165,7 @@ waitFor("Cancel clears the offer and restores the check button") {
     driver.foundReply == nil && !driver.updater.sessionInProgress && driver.button.isEnabled
 }
 checkButtonLayout()
-driver.button.performClick(nil)
+driver.check()
 waitFor("cancelled version can still be offered") { driver.version == "0.3.28" && driver.foundReply != nil }
 require(!driver.installationRequested && !driver.preparing && !driver.cleanupReady, "no installation authorized")
 driver.cancelForQuit()

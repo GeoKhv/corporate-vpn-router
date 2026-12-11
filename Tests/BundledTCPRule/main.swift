@@ -71,7 +71,7 @@ func run() throws {
     menu.window=menu.makeWindow("fixture",510,362);menu.diagnostics=menu.makeWindow("fixture diagnostics",520,306)
     menu.item=NSStatusBar.system.statusItem(withLength:0)
     menu.updates = RouterUpdates(owner:menu)
-    menu.setupMain();menu.setupDiagnostics();menu.method.selectedSegment=0
+    menu.setupMain();menu.setupDiagnostics();menu.method.selectItem(at: 0)
     menu.selective.inspectHelper = { _ in .ready }
     menu.selective.inspectCleanup = { _ in true }
     menu.selective.changed = { menu.selectiveChanged() }

@@ -24,6 +24,9 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     var cleanupReady = false
     var total: UInt64 = 0, received: UInt64 = 0
     var checkItem = NSMenuItem(), actionItem = NSMenuItem(), cancelItem = NSMenuItem(), automaticItem = NSMenuItem()
+    let windowCheckItem = NSMenuItem()
+    let controls = NSStackView()
+    private var manualCheckRequested = false
     let button = NSButton()
     let installButton = NSButton()
     let resultLabel = NSTextField(wrappingLabelWithString: "")
@@ -40,6 +43,8 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         cancelItem = menu.addItem(withTitle: "Отменить обновление", action: #selector(cancel), keyEquivalent: "")
         automaticItem = menu.addItem(withTitle: "Проверять обновления автоматически", action: #selector(toggleAutomatic), keyEquivalent: "")
         for item in [checkItem, actionItem, cancelItem, automaticItem] { item.target = self }
+        windowCheckItem.target = self
+        windowCheckItem.action = #selector(check)
         button.target = self; button.action = #selector(check)
         installButton.title = "Установить…"
         installButton.target = self; installButton.action = #selector(install)
@@ -79,7 +84,17 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         installButton.isHidden = actionItem.isHidden
         installButton.isEnabled = actionItem.isEnabled
         resultLabel.stringValue = busy ? "" : noUpdateAt.map { Self.noUpdateMessage(checked: $0) } ?? status
-        resultLabel.isHidden = resultLabel.stringValue.isEmpty
+        windowCheckItem.title = checkItem.title
+        windowCheckItem.isEnabled = checkItem.isEnabled
+        windowCheckItem.toolTip = resultLabel.stringValue
+        button.isHidden = installButton.isHidden
+        controls.isHidden = installButton.isHidden
+        let quietCheck = noUpdateAt != nil && !manualCheckRequested
+        resultLabel.isHidden = resultLabel.stringValue.isEmpty || quietCheck
+        if busy && manualCheckRequested {
+            resultLabel.stringValue = checkingTitle
+            resultLabel.isHidden = false
+        }
         owner?.fitMainWindow()
         changed?()
     }
@@ -117,6 +132,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     }
     @objc func check() {
         guard !installationRequested, !preparing, !recheckAfterDismiss else { return }
+        manualCheckRequested = true
         if foundReply != nil { dismissOffer(recheck: true) }
         else if updater.canCheckForUpdates {
             status = checkingTitle
@@ -133,6 +149,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         reply(.dismiss)
     }
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        if updateCheck == .updatesInBackground && !recheckAfterDismiss { manualCheckRequested = false }
         if status == checkingTitle && !recheckAfterDismiss { status = "" }
         refreshWhenUpdaterSettles()
     }

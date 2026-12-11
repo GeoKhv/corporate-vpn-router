@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='cvr-selective-install-',dir='/private/t
         else:raise AssertionError('helper startup probe did not finish')
         assert status['connected'] is False
         if os.environ.get('CVR_EXPECT_EXISTING_HELPER')=='1':
-            assert status['message']=='Всё готово. Выберите способ входа и нажмите «Подключить».',status['message']
+            assert status['message']=='Всё готово к подключению.',status['message']
             print('PASS actual installed alpha.3 helper recognized without elevation or route setup')
         assert not (data/'Selective/domain-map.json').exists(), 'routes must require user action; diagnostic journal is allowed'
         result=run(executable,'--install',env=env,ok=False)

@@ -30,13 +30,16 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var item: NSStatusItem!, window: RouterWindow!, diagnostics: RouterWindow!
     let label = NSTextField(labelWithString: ""), detail = NSTextField(wrappingLabelWithString: "")
     let account = NSTextField(labelWithString: ""), statusIcon = NSImageView()
-    let method = NSSegmentedControl(labels: ["Код + пароль", "Ключ доступа в браузере"], trackingMode: .selectOne, target: nil, action: nil)
-    var accountRow = NSStackView(), mainActions = NSStackView()
+    let method = NSPopUpButton(frame: .zero, pullsDown: false)
+    let more = NSPopUpButton(frame: .zero, pullsDown: true)
+    let accessButton = NSButton()
+    let diagnosticsButton = NSButton()
+    var accountRow = NSStackView(), identityRow = NSStackView(), mainActions = NSStackView()
     var leaveOfficial = NSButton(), useCode = NSButton()
     let promptLabel = NSTextField(wrappingLabelWithString: "")
     let username = NSTextField(), loginDraft = NSTextField(), secret = InlineSecureField()
     let echo = NSButton(checkboxWithTitle: "Показывать последний символ на секунду", target: nil, action: nil)
-    var primary = NSButton(), edit = NSButton(), submit = NSButton(), menuConnect = NSMenuItem()
+    var primary = NSButton(), edit = NSMenuItem(), submit = NSButton(), menuConnect = NSMenuItem()
     var menuStatus = NSMenuItem(), menuCancel = NSMenuItem()
     var setupBrowser = NSButton()
 #if CVR_SELECTIVE_TUN
@@ -89,7 +92,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var editingLogin = false, attemptLogin: String?
     // Saved password: typed once, kept only after the gateway accepts it.
     let remember = NSButton(checkboxWithTitle:"Сохранить пароль в Связке ключей", target:nil, action:nil)
-    var loginForm = NSGridView(), forget = NSButton()
+    var loginForm = NSGridView(), forget = NSMenuItem()
     lazy var passwords: PasswordStore = { if paths.isTestRoot { return MemoryPasswords() }; return LoginKeychain() }()
     var passwordUser: String?, passwordAttempt = PasswordAttempt(), requestPrompt = "", authTransport = ""
     var syncEpoch = 0, syncPaused = false, syncStarted = false
@@ -110,7 +113,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         #endif
         return rows
     }
-    var browserMode: Bool { method.selectedSegment == 1 }
+    var browserMode: Bool { method.indexOfSelectedItem == 1 }
     var book: AccountBook { AccountBook(url: paths.data.appendingPathComponent("ssl-logins.json")) }
     var policyURL: URL { paths.data.appendingPathComponent("ssl-policy.json") }
     var runtimeState: URL { paths.data.appendingPathComponent("ssl-status.json") }
@@ -246,16 +249,25 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     }
     func setupMain() {
         label.font = .systemFont(ofSize: 22, weight: .semibold)
-        detail.textColor = .secondaryLabelColor; detail.preferredMaxLayoutWidth = 460
-        detail.widthAnchor.constraint(equalToConstant: 460).isActive = true
+        detail.textColor = .secondaryLabelColor; detail.preferredMaxLayoutWidth = 374
+        detail.widthAnchor.constraint(equalToConstant: 374).isActive = true
         let state = NSStackView(views: [statusIcon, label])
-        method.selectedSegment = UserDefaults.standard.string(forKey:"lastSuccessfulAuthMethod") == "browser" ? 1 : 0; method.target = self; method.action = #selector(changeMethod)
-        edit = NSButton(title: "Изменить", target: self, action: #selector(changeLogin))
+        method.addItems(withTitles: ["Код + пароль", "Ключ доступа в браузере"])
+        method.selectItem(at: UserDefaults.standard.string(forKey: "lastSuccessfulAuthMethod") == "browser" ? 1 : 0)
+        method.target = self
+        method.action = #selector(changeMethod)
+        method.isBordered = false
+        method.setAccessibilityLabel("Способ входа")
+        method.toolTip = "Выбрать способ входа"
         loginDraft.placeholderString = "Рабочий логин"
         loginDraft.widthAnchor.constraint(equalToConstant: 300).isActive = true
         loginDraft.target = self; loginDraft.action = #selector(toggle)
-        forget = NSButton(title:"Забыть пароль",target:self,action:#selector(forgetPassword))
-        accountRow = NSStackView(views: [account, edit, forget])
+        account.font = .systemFont(ofSize: 13)
+        account.textColor = .secondaryLabelColor
+        accountRow = NSStackView(views: [account])
+        identityRow = NSStackView(views: [accountRow, method])
+        identityRow.alignment = .centerY
+        identityRow.spacing = 12
         loginForm = NSGridView(views: [[NSTextField(labelWithString: "Логин"), loginDraft]])
         loginForm.rowSpacing = 10; loginForm.columnSpacing = 12
         loginForm.rowAlignment = .firstBaseline
@@ -274,48 +286,88 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         username.placeholderString = "Логин"
         secretRow = NSStackView(views: [secret])
         submit = NSButton(title: "Продолжить", target: self, action: #selector(answer))
-        promptLabel.preferredMaxLayoutWidth = 455
+        promptLabel.preferredMaxLayoutWidth = 374
         leaveOfficial = NSButton(title:"Остаться в Check Point",target:self,action:#selector(leaveCheckPoint))
         useCode = NSButton(title:"Войти с кодом и паролем",target:self,action:#selector(fallbackToCode))
         let promptActions = NSStackView(views: [submit, leaveOfficial])
         promptActions.alignment = .centerY
         promptBox = makeColumn([promptLabel, username, secretRow, remember, promptActions], spacing:12)
         primary = NSButton(title: "Подключить", target: self, action: #selector(toggle))
-        primary.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
-        primary.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        primary.bezelStyle = .rounded
+        primary.controlSize = .large
+        primary.font = .systemFont(ofSize: 15, weight: .semibold)
+        primary.widthAnchor.constraint(greaterThanOrEqualToConstant: 138).isActive = true
         setupBrowser = NSButton(title: "Настроить Chrome…", target: self, action: #selector(appRouting))
-        mainActions = NSStackView(views: [primary,
-                                      NSButton(title: "Доступы…", target: self, action: #selector(settings)),
-                                      NSButton(title: "Диагностика…", target: self, action: #selector(diagnose))])
-        let motto = NSTextField(labelWithString: "Trust me, I'm an engineer.")
-        let author = NSTextField(labelWithString: "Made by @geokhv ·")
-        let version = NSTextField(labelWithString: "· v\(productDisplayVersion)")
-        for text in [motto, author, version] { text.font = .systemFont(ofSize: 10); text.textColor = .secondaryLabelColor }
-        let github = NSButton(title: "GitHub", target: self, action: #selector(openProject))
-        github.isBordered = false; github.bezelStyle = .inline; github.font = .systemFont(ofSize: 10)
-        github.contentTintColor = .linkColor
-        github.toolTip = "https://github.com/GeoKhv/corporate-vpn-router"
-        let byline = NSStackView(views: [author, github, version]); byline.spacing = 3
+        accessButton.title = "Доступы…"
+        accessButton.target = self
+        accessButton.action = #selector(settings)
+        accessButton.bezelStyle = .accessoryBarAction
+        accessButton.isBordered = false
+        accessButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        accessButton.imagePosition = .imageLeading
+        diagnosticsButton.title = "Диагностика…"
+        diagnosticsButton.target = self
+        diagnosticsButton.action = #selector(diagnose)
+        diagnosticsButton.bezelStyle = .accessoryBarAction
+        diagnosticsButton.isBordered = false
+        mainActions = NSStackView(views: [primary, accessButton, diagnosticsButton])
+        mainActions.spacing = 16
+        mainActions.alignment = .centerY
+
+        more.addItem(withTitle: "Ещё")
+        more.isBordered = false
+        more.controlSize = .small
+        more.setAccessibilityLabel("Ещё действия")
+        let actions = more.menu!
+        actions.autoenablesItems = false
+        func item(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = actions.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            return item
+        }
+        edit = item("Изменить пользователя…", #selector(changeLogin))
+        forget = item("Забыть пароль", #selector(forgetPassword))
+        _ = item("Диагностика…", #selector(diagnose))
+        actions.addItem(.separator())
         #if CVR_UPDATES
-        let updateControls = NSStackView()
+        if let updates { actions.addItem(updates.windowCheckItem) }
+        #endif
+        _ = item("GitHub · @geokhv", #selector(openProject))
+
+        let version = NSTextField(labelWithString: "v\(productDisplayVersion)")
+        version.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        version.textColor = .secondaryLabelColor
+        let utilityRow = NSStackView()
+        utilityRow.distribution = .gravityAreas
+        utilityRow.setViews([version], in: .leading)
+        utilityRow.setViews([more], in: .trailing)
+        let divider = NSBox()
+        divider.boxType = .separator
+        #if CVR_UPDATES
+        let updateControls = updates!.controls
         updateControls.distribution = .gravityAreas
         updateControls.setViews([updates!.button, updates!.installButton], in: .center)
         updateControls.spacing = 8
-        let footer = makeColumn([motto, byline, updateControls, updates!.resultLabel], spacing: 2)
-#else
-        let footer = makeColumn([motto, byline], spacing: 1)
-#endif
+        let footer = makeColumn([divider, updates!.resultLabel, updateControls, utilityRow], spacing: 6)
+        updateControls.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+        #else
+        let footer = makeColumn([divider, utilityRow], spacing: 6)
+        #endif
         footer.alignment = .centerX
+        divider.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+        utilityRow.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
         footer.setContentHuggingPriority(.required, for: .vertical)
         syncOpen = NSButton(title: "Открыть Check Point", target: self, action: #selector(openCheckpoint))
         syncContinue = NSButton(title: "Продолжить", target: self, action: #selector(syncProceed))
-        syncContinue.bezelColor = .systemGreen; syncContinue.keyEquivalent = "\r"
+        syncContinue.bezelColor = .controlAccentColor; syncContinue.keyEquivalent = "\r"
         for button in [syncOpen, syncContinue] { button.controlSize = .large; button.font = .systemFont(ofSize: 15, weight: .semibold) }
         syncActions = NSStackView(views: [syncOpen, syncContinue, NSButton(title:"Отменить",target:self,action:#selector(cancelSync))])
         syncActions.isHidden = true
-        var mainViews: [NSView] = [state, detail, syncActions, setupBrowser, method, accountRow, loginForm, promptBox, mainActions]
+        var mainViews: [NSView] = [state, detail, syncActions, setupBrowser, identityRow, loginForm, promptBox, mainActions]
         #if CVR_SELECTIVE_TUN
         siteHelpButton.title = "Проверить адрес сайта…"
+        siteHelpButton.isBordered = false
+        siteHelpButton.bezelStyle = .accessoryBarAction
         siteHelpButton.target = self
         siteHelpButton.action = #selector(checkSiteAddress)
         siteHelpButton.toolTip = "Укажите сайт, чтобы проверить, находит ли macOS его адрес через Router."
@@ -328,7 +380,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         guard let window, let content = window.contentView else { return }
         content.layoutSubtreeIfNeeded()
         let fitting = content.fittingSize
-        let size = NSSize(width: max(510, ceil(fitting.width)), height: ceil(fitting.height))
+        let size = NSSize(width: max(420, ceil(fitting.width)), height: ceil(fitting.height))
         guard size != content.bounds.size, size.height > 0 else { return }
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
@@ -613,7 +665,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     }
     @objc func fallbackToCode() {
         guard engine == nil else { return }
-        method.selectedSegment = 0; changeMethod(); connect()
+        method.selectItem(at: 0); changeMethod(); connect()
     }
     func controlTextDidEndEditing(_ n: Notification) { secret.hideEcho() }
     func refresh() {
@@ -681,7 +733,16 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #else
         primary.title = engine == nil ? "Подключить" : (health == .ready ? "Отключить рабочий туннель" : "Отменить вход")
 #endif
-        primary.bezelColor = ["Подключить", "Переподключиться"].contains(primary.title) && primary.isEnabled ? .systemGreen : nil
+        let connecting = ["Подключить", "Переподключиться"].contains(primary.title)
+        #if CVR_SELECTIVE_TUN
+        let needsSetup = !selective.helperAvailability.canConnect
+        #else
+        let needsSetup = !activated
+        #endif
+        let setupFirst = needsSetup && !setupBrowser.isHidden && setupBrowser.isEnabled && connecting
+        setupBrowser.bezelColor = setupFirst ? .controlAccentColor : nil
+        setupBrowser.controlSize = setupFirst ? .large : .regular
+        primary.bezelColor = connecting && !setupFirst && primary.isEnabled ? .controlAccentColor : nil
         useCode.isHidden = !browserMode || engine != nil || health == .ready
         if switching { setupBrowser.isHidden = true }
         leaveOfficial.isHidden = !switching
@@ -695,6 +756,18 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         #if CVR_SELECTIVE_TUN
         if connectionPhase == .connected { method.isHidden = true }
         #endif
+        let awaitingInput = !promptBox.isHidden
+        if awaitingInput { method.isHidden = true }
+        diagnosticsButton.isHidden = displayedHealth != .error || awaitingInput
+        accessButton.isHidden = awaitingInput || !diagnosticsButton.isHidden
+        identityRow.isHidden = accountRow.isHidden && method.isHidden
+        let secondary = awaitingInput || setupFirst
+        primary.controlSize = secondary ? .small : .large
+        primary.font = .systemFont(ofSize: secondary ? 12 : 15, weight: secondary ? .regular : .semibold)
+        primary.isBordered = !secondary
+        primary.image = secondary ? nil : NSImage(systemSymbolName: connecting ? "power" : "stop", accessibilityDescription: nil)
+        primary.imagePosition = .imageLeading
+        if syncing || switching { edit.isHidden = true; forget.isHidden = true }
         fitMainWindow()
         item.button?.image = displayedHealth.dot()
         item.button?.title = " " + displayedHealth.menuTitle; item.button?.toolTip = "Corporate VPN Router · " + displayedStage
@@ -1063,12 +1136,12 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 note = "Нажмите «Далее», чтобы Router отключил и закрыл Check Point. \(next) До завершения входа рабочие сайты будут недоступны."
             }
             submit.title = switching ? "Далее" : kind == "trust" ? "Подтвердить" : "Продолжить"
-            submit.controlSize = switching ? .large : .regular
-            submit.font = .systemFont(ofSize:switching ? 15 : 13,weight:switching ? .semibold : .regular)
+            submit.controlSize = .large
+            submit.font = .systemFont(ofSize: 15, weight: .semibold)
             submit.keyEquivalent = switching ? "\r" : ""
             leaveOfficial.keyEquivalent = switching ? "\u{1b}" : ""
             submit.bezelStyle = .rounded
-            submit.bezelColor = .systemGreen
+            submit.bezelColor = .controlAccentColor
             refresh()
             // The gateway asks for input seconds after "Подключить"; by then the
             // window may be closed, behind Check Point's GUI or another app.

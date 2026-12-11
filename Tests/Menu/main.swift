@@ -30,6 +30,8 @@ func until(_ predicate: () -> Bool) {
 until { menu.selective.helperAvailability == .missing }
 check(menu.setupBrowser.title == "Установить помощник маршрутов…" && menu.setupBrowser.isEnabled && menu.primary.isEnabled)
 check(menu.window.isVisible && menu.detail.stringValue.contains("не установлен"))
+check(menu.setupBrowser.bezelColor != nil && !menu.primary.isBordered,
+      "first-use setup takes priority until the helper is ready")
 var authorizationCalls = 0
 let releaseAuthorization = DispatchSemaphore(value: 0)
 menu.selective.authorizeHelper = { arguments in
@@ -50,6 +52,8 @@ menu.selective.authorizeHelper = { _ in "Fixture install failure" }
 menu.selective.manageHelper(resources: menu.resources)
 until { menu.selective.state == "error" }
 check(menu.note.contains("Fixture install failure") && menu.window.isVisible)
+check(!menu.diagnosticsButton.isHidden && menu.diagnosticsButton.action == #selector(BetaMenu.diagnose),
+      "setup failure puts diagnostics directly in the window")
 menu.selective.authorizeHelper = { _ in authorizationCalls += 1; return nil }
 for availability: RouteHelperAvailability in [.unavailable, .checkFailed, .ready] {
     menu.selective.inspectHelper = { _ in availability }
@@ -64,6 +68,11 @@ menu.selective.inspectHelper = { _ in .ready }
 menu.appRouting()
 until { menu.selective.helperAvailability == .ready }
 check(authorizationCalls == 1 && menu.note.contains("Всё готово"))
+check(menu.primary.isBordered && menu.primary.bezelColor != nil && menu.primary.isEnabled,
+      "after a successful helper recheck, Connect is the primary action")
+check(menu.more.menu?.item(withTitle: "Диагностика…")?.action == #selector(BetaMenu.diagnose) &&
+      menu.more.menu?.items.contains(menu.forget) == true && menu.forget.isHidden,
+      "diagnostics is reachable and password removal is hidden without an account")
 menu.selective.inspectHelper = { _ in .updateRequired }
 menu.selective.checkHelper(resources: menu.resources)
 until { menu.selective.helperAvailability == .updateRequired }
@@ -142,7 +151,7 @@ let scope = LoginScope(site:"gateway.invalid",pin:"fixture",realm:"otp")
 let other = LoginScope(site:"gateway.invalid",pin:"fixture",realm:"other")
 // First use must expose entry before gateway/network setup, without persisting
 // a draft or sending it until a verified, scoped engine request arrives.
-menu.method.selectedSegment = 0; menu.changeMethod()
+menu.method.selectItem(at: 0); menu.changeMethod()
 check(!menu.loginDraft.isHidden && menu.engine == nil)
 menu.connect()
 check(menu.engine == nil && !menu.loginDraft.isHidden && menu.attemptLogin == nil)
@@ -286,10 +295,10 @@ check(NSSound(named:NSSound.Name("Glass")) != nil)
 print("PASS cancellation, stale poll, visible trust, single handoff, OTP repeat, ambiguity, Keychain consent, rejection, forget and sound preference")
 try menu.book.set(nil,for:scope); menu.activeScope=nil; menu.refresh()
 check(!menu.loginDraft.isHidden)
-menu.method.selectedSegment=1; menu.changeMethod()
+menu.method.selectItem(at: 1); menu.changeMethod()
 let browserPrepared = menu.prepareLogin()
 check(menu.loginDraft.isHidden && browserPrepared && menu.attemptLogin == nil)
-menu.method.selectedSegment=0; menu.changeMethod()
+menu.method.selectItem(at: 0); menu.changeMethod()
 try menu.book.set("first-user", for:scope)
 try menu.book.set("second-user", for:other)
 check(menu.book.accounts.count == 2)
