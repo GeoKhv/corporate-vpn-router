@@ -58,7 +58,7 @@ class FactorRequests:
         self.uncertain = (sorted(self.roles) != ['otp','password'] or set(factors) != {'0','1'}
                           or any(f.get('factor_type') != 'password' for f in factors.values()))
         self.current = None
-        self.reprompted = False
+        self.ambiguous_after_otp = False
         self.context = None
         mfa_event('ssl' if transport == 'ssl' else 'ipsec')
 
@@ -74,12 +74,16 @@ class FactorRequests:
         ctx, self.context = self.context, None
         role = factor_role(prompt)
         text = prompt.strip().casefold() if isinstance(prompt, str) else ''
-        generic = text in ('password', 'password:')
+        generic = text.removesuffix(':').rstrip() in ('password', 'пароль')
         radius = bool(self.user) and text.removesuffix('.') == f'User {self.user} authenticated by Radius authentication'.casefold()
         mfa_event('prompt_' + ('radius_ok' if radius else 'generic' if generic else
                               'radius_other' if 'radius' in text else role))
         first = self.current is None
-        if self.uncertain or kind != 'secret' or self.transport != 'ssl':
+        if self.transport == 'ipsec' and kind == 'challenge':
+            # bridge_capabilities removes positional labels. A named IKE prompt
+            # can guide manual input; only SSL secret requests use Keychain.
+            factor = role
+        elif self.uncertain or kind != 'secret' or self.transport != 'ssl':
             factor = 'unknown'
         elif first:
             factor = role if ctx is None and role == self.roles[0] else 'unknown'
@@ -87,17 +91,29 @@ class FactorRequests:
                 ctx['account'] == 'different' or ctx['factor_hint'] or ctx['state'] == 'other'):
             factor = 'unknown'
         elif self.current == 'otp' and self.roles == ['otp','password']:
-            if role == 'otp' or (generic and self.indeed):
-                if self.reprompted:
-                    raise Refused('MFA_REPEAT_STOPPED')
-                self.reprompted = True
-                factor = ('otp_retry' if role == 'otp' and ctx['state'] != 'new_factor'
-                          else 'ambiguous_after_otp' if generic else 'unknown')
-            elif (radius or role == 'password') and not ctx['error'] and ctx['state'] == 'absent':
+            state = ctx['state']
+            # A bare password prompt can request either secret. A state
+            # transition is meaningful only while the previous factor is known.
+            known_otp = not self.ambiguous_after_otp
+            if (role == 'otp' and state != 'new_factor') or (
+                    generic and known_otp and state == 'failed_attempt'):
+                factor = 'otp_retry'
+                self.ambiguous_after_otp = False
+            elif not ctx['error'] and (
+                    ((radius or role == 'password') and state in ('absent','new_factor')) or
+                    (generic and known_otp and state == 'new_factor')):
                 factor = 'password'
+            elif generic:
+                if self.ambiguous_after_otp:
+                    raise Refused('MFA_REPEAT_STOPPED')
+                self.ambiguous_after_otp = True
+                factor = 'ambiguous_after_otp'
             else:
                 factor = 'unknown'
-        elif self.current == 'password' and self.roles == ['password','otp'] and role == 'otp':
+        elif self.current == 'password' and ctx['state'] == 'failed_attempt' and (generic or role == 'password'):
+            factor = 'password'
+        elif (self.current == 'password' and self.roles == ['password','otp'] and role == 'otp'
+              and ctx['state'] != 'failed_attempt' and not ctx['error']):
             factor = 'otp'
         else:
             factor = 'unknown'
@@ -106,6 +122,9 @@ class FactorRequests:
         if factor not in ('otp_retry','ambiguous_after_otp'):
             self.current = factor
         mfa_event('ask_' + factor)
+        if factor == 'unknown' and (role != 'unknown' or 'radius' in text):
+            # A conflicting label or a status message is not a user instruction.
+            prompt = ''
         return request(kind, prompt, factor=factor, indeed=self.indeed and factor in ('otp','otp_retry'))
 
 

@@ -175,7 +175,7 @@ func exchange(_ messages: [[String:Any]], answers: [String] = []) throws -> [Str
     var typed = answers; shown = []
     for m in messages {
         menu.event(m, p)
-        guard menu.requestKind == "secret" else { continue }
+        guard menu.requestKind == "secret" || menu.requestKind == "challenge" else { continue }
         shown.append(menu.promptLabel.stringValue)
         if !typed.isEmpty { if !menu.remember.isHidden { menu.remember.state = .on }; menu.secret.stringValue = typed.removeFirst(); menu.answer() }
     }
@@ -211,9 +211,15 @@ sent = try exchange([ask,code,repeatCode,pass],answers:["111111","222222"])
 check(sent == ["pw-user","111111","222222","dummy"] && shown.last == "Введите новый одноразовый код")
 let ambiguous: [String:Any] = ["request":"secret","prompt":"password:","factor":"ambiguous_after_otp"]
 sent = try exchange([ask,code,ambiguous,pass],answers:["111111","222222"])
-check(sent == ["pw-user","111111","222222"] && shown[1].contains("password:") && shown.last == "Рабочий пароль" && !menu.passwordAttempt.canRemember)
+check(sent == ["pw-user","111111","222222"] && shown[1] == "Одноразовый код или рабочий пароль" && shown.last == "Рабочий пароль" && !menu.passwordAttempt.canRemember)
 menu.event(["stage":"failed","code":"MFA_REPEAT_STOPPED"],Process())
-check(menu.note.contains("Вход остановлен")); idle()
+check(menu.note.contains("Начните заново")); idle()
+var ipsecAsk = ask; ipsecAsk["transport"] = "ipsec"
+sent = try exchange([ipsecAsk, ["request":"challenge","prompt":"Password:","factor":"unknown"]])
+check(sent == ["pw-user"] && shown == ["Одноразовый код или рабочий пароль"] && !menu.passwordAttempt.canRemember)
+
+sent = try exchange([ipsecAsk, ["request":"challenge","prompt":"Domain password","factor":"password"]])
+check(sent == ["pw-user"] && shown == ["Рабочий пароль"] && !menu.passwordAttempt.canRemember)
 sent = try exchange([ask,unknown,pass],answers:["response"])
 check(sent == ["pw-user","response"] && shown[0].contains("Recovery challenge"))
 sent = try exchange([ask,pass],answers:[])
@@ -245,7 +251,10 @@ if let file = ProcessInfo.processInfo.environment["CVR_TEST_CCC_TRANSCRIPTS"] {
     sent = try exchange([ask] + wire[1],answers:["111111","222222"])
     check(sent == ["pw-user","111111","222222","dummy"] && shown.last == "Введите новый код Indeed")
     sent = try exchange([ask] + wire[2],answers:["111111","222222"])
-    check(sent == ["pw-user","111111","222222"] && shown.count == 3 && !menu.passwordAttempt.canRemember)
+    check(sent == ["pw-user","111111","222222"] && shown == ["Одноразовый код Indeed","Одноразовый код или рабочий пароль","Рабочий пароль"] && !menu.passwordAttempt.canRemember)
+    sent = try exchange([ask] + wire[3],answers:["111111","222222","333333","typed-password"])
+    check(sent == ["pw-user","111111","222222","333333","typed-password"] &&
+          shown == ["Одноразовый код Indeed","Введите новый код Indeed","Введите новый код Indeed","Рабочий пароль"])
     menu.forgetPassword()
     UserDefaults.standard.removeObject(forKey:blocked)
     print("PASS decoded CCC through AppKit, initial save, saved reply, OTP retry and ambiguous password")

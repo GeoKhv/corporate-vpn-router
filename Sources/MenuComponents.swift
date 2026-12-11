@@ -328,8 +328,10 @@ struct PasswordAttempt {
         retrying = previous == text
         previous = text
         let password = secret && factor == "password" && ["ssl","ipsec"].contains(transport)
-        lastKind = password ? .password : factor == "otp" ? .code : .unknown
-        if retrying || ordinal > 2 || lastKind == .unknown || (password && passwordPrompt != nil) {
+        let repeatedCode = secret && factor == "otp_retry"
+        lastKind = factor == "password" ? .password : (factor == "otp" || repeatedCode ? .code : .unknown)
+        if repeatedCode { retrying = true }
+        if !secret || retrying || ordinal > 2 || lastKind == .unknown || (password && passwordPrompt != nil) {
             uncertain = true
             passwordToStore = nil
         }

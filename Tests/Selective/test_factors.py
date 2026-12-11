@@ -80,22 +80,37 @@ def exchange(responses, expected, labels=(otp,password), failure=None, cancel=Fa
 exchange([challenge(radius),done],['otp','password'])
 exchange([challenge(otp),challenge(radius),done],['otp','otp_retry','password'])
 exchange([challenge('password:'),challenge(radius),done],['otp','ambiguous_after_otp','password'])
+# Explicit state disambiguates two otherwise identical prompts.
+exchange([challenge('password:',authentication_state='failed_attempt'),
+          challenge('password:',authentication_state='failed_attempt'),
+          challenge('password:',authentication_state='new_factor'), done],
+         ['otp','otp_retry','otp_retry','password'])
+exchange([challenge('password:'),challenge('password:',authentication_state='new_factor')],
+         ['otp','ambiguous_after_otp'],failure=session.Refused)
+exchange([challenge('password:'),challenge(otp),challenge(radius),done],
+         ['otp','ambiguous_after_otp','otp_retry','password'])
 exchange([challenge('password:'),challenge('password:')],['otp','ambiguous_after_otp'],failure=session.Refused)
 exchange([challenge('password:',authentication_state='failed_attempt'),denied],
-         ['otp','ambiguous_after_otp'],failure=auth.AuthenticationRejected)
+         ['otp','otp_retry'],failure=auth.AuthenticationRejected)
+exchange([challenge(radius),challenge('password:',authentication_state='failed_attempt'),done],['otp','password','password'])
 exchange([challenge(radius),denied],['otp','password'],failure=auth.AuthenticationRejected)
 exchange([challenge(radius)],['otp','password'],failure=session.Refused,cancel=True)
 exchange([TimeoutError()],['otp'],failure=TimeoutError)
 exchange([dict(is_authenticated='false')],['otp'],failure=Exception)
 for invalid in [challenge('Recovery challenge'),challenge(''),challenge(radius.replace('FIXTURE','other')),
                 challenge(radius,username='masked-value'),challenge(radius,error_code='1'),
-                challenge(radius,authentication_state='failed_attempt'),challenge(radius,factor_id='masked-value')]:
+                challenge(radius,authentication_state='failed_attempt'),challenge(radius,factor_id='masked-value'),
+                challenge('password:',authentication_state='new_factor',username='other'),
+                challenge(otp,authentication_state='new_factor')]:
     exchange([invalid,done],['otp','unknown'])
 exchange([challenge(otp),done],['password','otp'],labels=(password,otp))
 exchange([challenge(password),done],['unknown','unknown'],labels=('Password','Password'))
 snapshot = CPRR({'CCCserverResponse':dict(ResponseData=dict(login_options_list={'0':profile((otp,password))}))})
 assert password not in bridge_capabilities(snapshot) and password in snapshot.serialize()
+ike = session.FactorRequests(profile((otp,password)),'fixture','ipsec')
+with patch.object(session, 'request', lambda kind,prompt,**fields: fields['factor']):
+    assert [ike('challenge', text) for text in [otp,'password:',otp,password]] == ['otp','unknown','otp','password']
 if len(sys.argv) == 3:
     # Input to Tests/Menu. Contains only static, synthetic challenges.
-    Path(sys.argv[2]).write_text(json.dumps(transcripts[:3]))
+    Path(sys.argv[2]).write_text(json.dumps(transcripts[:4]))
 print('PASS CCC ClientHello, UserPass, MultiChallange, retry, ambiguity, cancellation, denial, timeout, diagnostics, IKE label isolation')

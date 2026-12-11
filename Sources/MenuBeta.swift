@@ -1026,18 +1026,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 let asked: SecretPromptKind = tracked ? passwordAttempt.lastKind : .unknown
                 remember.isHidden = !tracked || !passwordAttempt.canRemember
                 remember.state = .off
-                if authTransport == "ipsec" && ["password","password:"].contains(requestPrompt.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()) {
-                    promptLabel.stringValue = "IPsec запрашивает «password:». Не удалось отличить код от пароля. Если не уверены, отмените вход."
-                    secret.placeholderString = "Ответ вручную"
-                } else if asked == .code && msg["indeed"] as? Bool == true {
-                    promptLabel.stringValue = passwordAttempt.retrying ? "Введите новый код Indeed" : "Одноразовый код Indeed"
-                    secret.placeholderString = "Код Indeed"
-                } else if msg["factor"] as? String == "ambiguous_after_otp" {
-                    promptLabel.stringValue = "После кода Indeed пришёл запрос «password:». Тип ответа не подтверждён. Если не уверены, отмените вход."
-                    secret.placeholderString = "Ответ вручную"
-                } else {
-                    presentSecretPrompt(asked, retry: tracked && passwordAttempt.retrying)
-                }
+                presentSecretPrompt(asked, retry: tracked && passwordAttempt.retrying,
+                                    indeed: msg["indeed"] as? Bool == true,
+                                    ambiguous: msg["factor"] as? String == "ambiguous_after_otp")
             }
             username.isHidden = kind != "username"; secretRow.isHidden = ["username","trust","switch_official"].contains(kind)
             let switching = kind == "switch_official"
@@ -1135,7 +1126,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             let passwordRefused = refused && passwordAttempt.sentSaved && passwordAttempt.lastKind != .code
             if passwordRefused, let scope = activeScope, let user = passwordUser { discardPassword(scope,user) }
 
-            let reasons = ["MFA_REPEAT_STOPPED":"Вход остановлен. После кода снова пришёл тот же запрос. Не повторяйте ввод. Проверьте способ входа или используйте Passkey.",
+            let reasons = ["MFA_REPEAT_STOPPED":"Вход не завершён. Начните заново или войдите через Passkey.",
                            "OFFICIAL_VPN_NOT_IDLE":"Отключите официальный VPN.", "SOCKS_PORT_OCCUPIED":"Порт 1090 занят.",
                            "BROWSER_PORT_UNAVAILABLE":"Порт возврата 7779 занят другим приложением. Освободите его или выберите OTP + пароль.",
                            "OFFICIAL_GUI_HANDOFF_FAILED":"Не удалось штатно закрыть GUI Check Point или порт 7779 занят посторонним процессом.",
@@ -1189,18 +1180,26 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         }
         refresh()
     }
-    func presentSecretPrompt(_ asked: SecretPromptKind, retry: Bool = false) {
-        let title: String
+    func presentSecretPrompt(_ asked: SecretPromptKind, retry: Bool, indeed: Bool, ambiguous: Bool) {
         switch asked {
-        case .password: title = "Рабочий пароль"
-        case .code: title = retry ? "Введите новый одноразовый код" : "Одноразовый код"
+        case .password:
+            promptLabel.stringValue = "Рабочий пароль"
+            secret.placeholderString = "Введите рабочий пароль"
+        case .code:
+            let code = indeed ? "код Indeed" : "одноразовый код"
+            promptLabel.stringValue = retry ? "Введите новый " + code : (indeed ? "Одноразовый код Indeed" : "Одноразовый код")
+            secret.placeholderString = indeed ? "Код Indeed" : "Код"
         case .unknown:
             let raw = requestPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            title = ["password:", "password", "пароль:", "пароль"].contains(raw.lowercased()) ? "Пароль" :
-                (raw.isEmpty ? "Введите ответ" : raw)
+            let generic = ["", "password:", "password", "пароль:", "пароль"].contains(raw.lowercased())
+            if ambiguous || generic {
+                promptLabel.stringValue = "Одноразовый код или рабочий пароль"
+                secret.placeholderString = "Введите вручную"
+            } else {
+                promptLabel.stringValue = raw
+                secret.placeholderString = "Введите ответ"
+            }
         }
-        promptLabel.stringValue = title
-        secret.placeholderString = asked == .code ? "Код" : asked == .password || title == "Пароль" ? "Пароль" : "Ответ"
     }
     func beginPasswordAttempt(user: String) {
         guard !browserMode else { return }
