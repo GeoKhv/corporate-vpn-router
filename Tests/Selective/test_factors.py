@@ -110,6 +110,13 @@ for invalid in [challenge('Recovery challenge'),challenge(''),challenge(radius.r
                 challenge('password:',authentication_state='new_factor',username='other'),
                 challenge(otp,authentication_state='new_factor')]:
     exchange([invalid,done],['otp','unknown'])
+for key in ('CPSC_NTLM_ENTER_PASSWORD','CPSC_WIN_ENTER_PASS'):
+    exchange([challenge('password:',prompt_id=auth.enc(key)),done],['otp','password'])
+    assert transcripts[-1][1]['prompt'] == key
+exchange([challenge('password:',prompt_id='CPSC_DID_OTP_REQUIRED'),done],['otp','otp_retry'])
+exchange([challenge('password:',prompt_id='CPSC_RADIUS_ENTER_PASSWORD'),done],['otp','ambiguous_after_otp'])
+assert auth.ccc_message_id('CPSC_UNLISTED_PRIVATE') == 'other'
+assert auth.ccc_message_id(auth.enc('private-value')) == 'other'
 exchange([challenge(otp),done],['password','otp'],labels=(password,otp))
 exchange([challenge(password),done],['unknown','unknown'],labels=('Password','Password'))
 snapshot = CPRR({'CCCserverResponse':dict(ResponseData=dict(login_options_list={'0':profile((otp,password))}))})

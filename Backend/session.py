@@ -66,6 +66,9 @@ class FactorRequests:
         self.context = context
         for key in ('status','authenticated','state','account'):
             mfa_event(key + '_' + context[key])
+        for key in ('prompt_id','error_id'):
+            if key in context['diagnostic_fields']:
+                mfa_event(key + '_' + context[key].lower().removeprefix('cpsc_'))
         for key in context['diagnostic_fields']:
             mfa_event('field_' + key)
         for key in ('error','factor_hint','extra'):
@@ -94,10 +97,20 @@ class FactorRequests:
             factor = 'unknown'
         elif self.current == 'otp' and self.roles == ['otp','password']:
             state = ctx['state']
+            message_id = ctx['prompt_id']
+            # The realm advertises Indeed and a domain password. An explicit
+            # Windows prompt names the latter. RADIUS alone can request either.
+            windows_prompt = generic and message_id in ('CPSC_NTLM_ENTER_PASSWORD','CPSC_WIN_ENTER_PASS')
+            if generic and message_id.startswith('CPSC_DID_OTP_REQUIRED'):
+                role = 'otp'
+                generic = False
             # A bare password prompt can request either secret. A state
             # transition is meaningful only while the previous factor is known.
             known_otp = not self.ambiguous_after_otp
-            if (role == 'otp' and state != 'new_factor') or (
+            if windows_prompt:
+                factor = 'password' if state != 'failed_attempt' else 'unknown'
+                prompt = message_id  # distinct identity for the scoped Keychain entry
+            elif (role == 'otp' and state != 'new_factor') or (
                     generic and known_otp and state == 'failed_attempt'):
                 factor = 'otp_retry'
                 self.ambiguous_after_otp = False
@@ -110,7 +123,9 @@ class FactorRequests:
                 factor = 'ambiguous_after_otp'
             else:
                 factor = 'unknown'
-        elif self.current == 'password' and ctx['state'] == 'failed_attempt' and (generic or role == 'password'):
+        elif self.current == 'password' and (
+                (ctx['state'] == 'failed_attempt' and (generic or role == 'password')) or
+                (generic and ctx['prompt_id'] in ('CPSC_NTLM_ENTER_PASSWORD','CPSC_WIN_ENTER_PASS'))):
             factor = 'password'
         elif (self.current == 'password' and self.roles == ['password','otp'] and role == 'otp'
               and ctx['state'] != 'failed_attempt' and not ctx['error']):

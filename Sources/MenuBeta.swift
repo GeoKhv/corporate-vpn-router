@@ -999,7 +999,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 let store = passwords, key = passwordKey(scope,user)
                 let blocked = UserDefaults.standard.bool(forKey:"rejected." + key)
                 var attempt = passwordAttempt
-                let value = attempt.question(prompt:msg["prompt"] as? String ?? "",secret:kind == "secret",factor:msg["factor"] as? String) {
+                let value = attempt.question(prompt:msg["prompt"] as? String ?? "",secret:kind == "secret",factor:msg["factor"] as? String, retry:msg["retry"] as? Bool == true) {
                     blocked ? nil : store.read(scope,user)
                 }
                 guard self.engine === p, !stopping, p.isRunning else { return }

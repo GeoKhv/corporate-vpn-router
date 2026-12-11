@@ -74,6 +74,37 @@ def dec(data, unscramble=True):
         return bytes(rev)
 
 
+# Public message keys used by the Check Point client (LangPack1.xml).
+# Different providers render their password prompt as the same "password:".
+_CCC_MESSAGE_IDS = frozenset("""
+    CPSC_WIN_ENTER_PASS CPSC_NTLM_ENTER_PASSWORD CPSC_INTERNAL_ENTER_PASSWORD
+    CPSC_RADIUS_ENTER_PASSWORD CPSC_TACACS_ENTER_PASSWORD CPSC_UNIX_ENTER_PASS
+    CPSC_DID_OTP_REQUIRED CPSC_DID_OTP_REQUIRED_WITH_MATCHWORD
+    CPSC_DID_OTP_REQUIRED_WITH_TARGET CPSC_DID_OTP_REQUIRED_WITH_TARGET_AND_MATCHWORD
+    CPSC_SECURID_NEXT_PASSCODE CPSC_SECURID_PASSCODE CPSC_DID_INVALID_OTP
+    CPSC_RADIUS_USER_AUTHENTICATED CPSC_RADIUS_AUTHENTICATED CPSC_RADIUS_INVALID_PASSWORD
+    CPSC_RADIUS_ACCESS_DENIED CPSC_NTLM_ACCESS_DENIED CPSC_WRONG_PASSWORD
+    CPSC_YOUR_ACCOUNT_LOCKED CPSC_ACCOUNT_LOCKED
+""".split())
+
+
+def ccc_message_id(value):
+    if value is None or value == '':
+        return 'empty'
+    if not isinstance(value, str) or len(value) > 160:
+        return 'other'
+    value = value.strip()
+    if value in _CCC_MESSAGE_IDS:
+        return value
+    if len(value) <= 3 and value.isascii() and value.isdecimal():
+        return 'number_' + value
+    try:
+        decoded = dec(value)
+    except ValueError:
+        return 'other'
+    return decoded if decoded in _CCC_MESSAGE_IDS else 'other'
+
+
 def ccc_context(rd, login):
     """Projection of SSL CCC only. No free-form value leaves this function."""
     def category(key, allowed):
@@ -88,6 +119,8 @@ def ccc_context(rd, login):
                 authenticated=category('is_authenticated', ('true','false')),
                 state=category('authentication_state', ('challenge','failed_attempt','new_factor')),
                 account=identity,
+                prompt_id=ccc_message_id(rd.get('prompt_id')),
+                error_id=ccc_message_id(rd.get('error_id')),
                 diagnostic_fields=tuple(k for k in (
                     'error_id','error_code','error_message','error_msg','message','message_id',
                     'authn_message','authn_state','msg_obj','prompt_header','prompt_id','prompt_type',

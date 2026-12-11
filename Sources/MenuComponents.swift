@@ -318,7 +318,7 @@ struct PasswordAttempt {
     private var previous: String?
     private var uncertain = false
 
-    mutating func question(prompt: String, secret: Bool, factor: String?, read: () -> SavedPassword?) -> String? {
+    mutating func question(prompt: String, secret: Bool, factor: String?, retry: Bool = false, read: () -> SavedPassword?) -> String? {
         if secret && factor == "otp_retry" && ordinal == 1 && lastKind == .code && !uncertain {
             retrying = true
             return nil
@@ -331,7 +331,7 @@ struct PasswordAttempt {
         let repeatedCode = secret && factor == "otp_retry"
         lastKind = factor == "password" ? .password : (factor == "otp" || repeatedCode ? .code : .unknown)
         if repeatedCode { retrying = true }
-        if !secret || retrying || ordinal > 2 || lastKind == .unknown || (password && passwordPrompt != nil) {
+        if !secret || (password && retry) || retrying || ordinal > 2 || lastKind == .unknown || (password && passwordPrompt != nil) {
             uncertain = true
             passwordToStore = nil
         }
