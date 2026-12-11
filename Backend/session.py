@@ -57,6 +57,9 @@ class FactorRequests:
         self.indeed = isinstance(labels[0], str) and labels[0].strip().casefold().startswith('otp from your indeed')
         self.uncertain = (sorted(self.roles) != ['otp','password'] or set(factors) != {'0','1'}
                           or any(f.get('factor_type') != 'password' for f in factors.values()))
+        self.password_prompt_ids = {'CPSC_NTLM_ENTER_PASSWORD','CPSC_WIN_ENTER_PASS'}
+        if self.indeed and self.roles == ['otp','password']:
+            self.password_prompt_ids.add('CPSC_INTERNAL_ENTER_PASSWORD')
         self.current = None
         self.ambiguous_after_otp = False
         self.context = None
@@ -95,22 +98,25 @@ class FactorRequests:
         elif not ctx or ctx['status'] != 'continue' or ctx['authenticated'] not in ('absent','false') or (
                 ctx['account'] == 'different' or ctx['factor_hint'] or ctx['state'] == 'other'):
             factor = 'unknown'
+        elif (generic and ctx['prompt_id'] in self.password_prompt_ids and
+              (self.current == 'password' or (self.current == 'otp' and self.roles == ['otp','password']))):
+            # In the Indeed -> domain password realm, the gateway used the
+            # internal password ID for the successful domain-password step.
+            if self.current == 'otp' and ctx['state'] == 'failed_attempt':
+                factor = 'unknown'
+            else:
+                factor = 'password'
+                prompt = ctx['prompt_id']  # provider-specific Keychain identity
         elif self.current == 'otp' and self.roles == ['otp','password']:
             state = ctx['state']
             message_id = ctx['prompt_id']
-            # The realm advertises Indeed and a domain password. An explicit
-            # Windows prompt names the latter. RADIUS alone can request either.
-            windows_prompt = generic and message_id in ('CPSC_NTLM_ENTER_PASSWORD','CPSC_WIN_ENTER_PASS')
             if generic and message_id.startswith('CPSC_DID_OTP_REQUIRED'):
                 role = 'otp'
                 generic = False
             # A bare password prompt can request either secret. A state
             # transition is meaningful only while the previous factor is known.
             known_otp = not self.ambiguous_after_otp
-            if windows_prompt:
-                factor = 'password' if state != 'failed_attempt' else 'unknown'
-                prompt = message_id  # distinct identity for the scoped Keychain entry
-            elif (role == 'otp' and state != 'new_factor') or (
+            if (role == 'otp' and state != 'new_factor') or (
                     generic and known_otp and state == 'failed_attempt'):
                 factor = 'otp_retry'
                 self.ambiguous_after_otp = False
@@ -123,9 +129,7 @@ class FactorRequests:
                 factor = 'ambiguous_after_otp'
             else:
                 factor = 'unknown'
-        elif self.current == 'password' and (
-                (ctx['state'] == 'failed_attempt' and (generic or role == 'password')) or
-                (generic and ctx['prompt_id'] in ('CPSC_NTLM_ENTER_PASSWORD','CPSC_WIN_ENTER_PASS'))):
+        elif self.current == 'password' and ctx['state'] == 'failed_attempt' and (generic or role == 'password'):
             factor = 'password'
         elif (self.current == 'password' and self.roles == ['password','otp'] and role == 'otp'
               and ctx['state'] != 'failed_attempt' and not ctx['error']):

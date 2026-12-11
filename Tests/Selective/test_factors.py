@@ -124,7 +124,20 @@ assert password not in bridge_capabilities(snapshot) and password in snapshot.se
 ike = session.FactorRequests(profile((otp,password)),'fixture','ipsec')
 with patch.object(session, 'request', lambda kind,prompt,**fields: fields['factor']):
     assert [ike('challenge', text) for text in [otp,'password:',otp,password]] == ['otp','unknown','otp','password']
+# Observed SSL continue after Indeed, including absent authentication state.
+internal_id = 'CPSC_INTERNAL_ENTER_PASSWORD'
+internal = dict(authn_status='continue',prompt=auth.enc('password:'),prompt_id=internal_id,error_id='',error_message='')
+exchange([internal,done],['otp','password'])
+internal_login = transcripts[-1]
+assert internal_login[-1]['prompt'] == internal_id
+internal_retry = dict(internal,prompt_id=auth.enc(internal_id),error_message=auth.enc('fixture-error'))
+exchange([internal,internal_retry,done],['otp','password','password'])
+internal_reentry = transcripts[-1]
+assert internal_reentry[-1]['retry'] and internal_reentry[-1]['prompt'] == internal_id
+exchange([internal,done],['otp','ambiguous_after_otp'],labels=('OTP',password))
+exchange([dict(internal,username='other'),done],['otp','unknown'])
+exchange([dict(internal,authentication_state='failed_attempt'),done],['otp','unknown'])
 if len(sys.argv) == 3:
     # Input to Tests/Menu. Contains only static, synthetic challenges.
-    Path(sys.argv[2]).write_text(json.dumps(transcripts[:5]))
+    Path(sys.argv[2]).write_text(json.dumps(transcripts[:5] + [internal_login, internal_reentry]))
 print('PASS CCC ClientHello, UserPass, MultiChallange, retry, ambiguity, cancellation, denial, timeout, diagnostics, IKE label isolation')
