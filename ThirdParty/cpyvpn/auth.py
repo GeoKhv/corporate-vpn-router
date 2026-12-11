@@ -88,6 +88,12 @@ def ccc_context(rd, login):
                 authenticated=category('is_authenticated', ('true','false')),
                 state=category('authentication_state', ('challenge','failed_attempt','new_factor')),
                 account=identity,
+                diagnostic_fields=tuple(k for k in (
+                    'error_id','error_code','error_message','error_msg','message','message_id',
+                    'authn_message','authn_state','msg_obj','prompt_header','prompt_id','prompt_type',
+                    'challenge','challenge_type','current_factor','next_factor','factor','factor_type',
+                    'factor_index','factor_id','auth_session_id','auth_session_timeout','session_timeout')
+                    if k in rd),
                 error=any(rd.get(k) not in (None, '', '0', 0) for k in
                           ('error_message','error_msg','error_id','error_code')),
                 factor_hint=any(k in rd for k in ('factor','factor_id','factor_index','factor_type',
@@ -161,21 +167,20 @@ class AuthHelper(object):
 
     def _extract_ac(self, url, body):
 
-        rd = utils.do_ccc_request(url, data=body).find("ResponseData")
-
-        # CCC can continue the same factor. Only pass bounded protocol facts
-        # to the UI policy, never the response, session or credential material.
-        status = rd.get("authn_status")
         observer = getattr(self.ui, "ccc_response", None)
-        if observer:
-            observer(ccc_context(rd, self.login))
-        if status == "continue":
+        while True:
+            rd = utils.do_ccc_request(url, data=body).find("ResponseData")
+            status = rd.get("authn_status")
+            if observer:
+                observer(ccc_context(rd, self.login))
+            if status != "continue":
+                break
             prompt = dec(rd.get("prompt") or "")
             quser_input = self.ui.ask_pwd(prompt)
             user_input = self.ui.wait_input([quser_input])[0]
 
             sid = rd.get("session_id")
-            mcbody = CPRR(
+            body = CPRR(
                 {"CCCclientRequest":
                   {"RequestHeader":{
                       "id":1,
@@ -188,7 +193,6 @@ class AuthHelper(object):
                       "user_input":enc(user_input)
                       }
                 }}).serialize()[:-1]
-            return self._extract_ac(url, mcbody)
 
         active_key = rd.get("active_key", "")
         auth_ok = rd.get("is_authenticated", "") == "true"

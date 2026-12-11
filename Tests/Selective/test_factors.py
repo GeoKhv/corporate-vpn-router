@@ -48,9 +48,9 @@ def exchange(responses, expected, labels=(otp,password), failure=None, cancel=Fa
             rd = dict(rd)
             rd.setdefault('session_id','transaction'+str(len(sent)))
         return CPRR({'CCCserverResponse':dict(ResponseHeader=dict(return_code='600'),ResponseData=rd)}).serialize()
-    def answer(kind, prompt, factor, indeed):
+    def answer(kind, prompt, factor, indeed, retry):
         assert kind == 'secret'
-        wire.append(dict(request=kind, prompt=prompt, factor=factor, indeed=indeed))
+        wire.append(dict(request=kind, prompt=prompt, factor=factor, indeed=indeed, retry=retry))
         questions.append(factor)
         if cancel and len(questions)>1: raise session.Refused('INPUT_CANCELLED')
         return 'manual-fixture'
@@ -85,11 +85,18 @@ exchange([challenge('password:',authentication_state='failed_attempt'),
           challenge('password:',authentication_state='failed_attempt'),
           challenge('password:',authentication_state='new_factor'), done],
          ['otp','otp_retry','otp_retry','password'])
-exchange([challenge('password:'),challenge('password:',authentication_state='new_factor')],
-         ['otp','ambiguous_after_otp'],failure=session.Refused)
+# The Mac observed generic continue twice; only the second included an error.
+# Extra field names and values here are deliberately synthetic.
+generic = dict(authn_status='continue',prompt=auth.enc('password:'),unlisted_fixture='masked-value')
+again = dict(generic,error_message=auth.enc('fixture-error'))
+exchange([generic,again,again,challenge(radius),done],
+         ['otp','ambiguous_after_otp','ambiguous_after_otp','ambiguous_after_otp','password'])
+assert [q['retry'] for q in transcripts[-1]] == [False,False,True,True,False]
+exchange([challenge('password:'),challenge('password:',authentication_state='new_factor'),denied],
+         ['otp','ambiguous_after_otp','ambiguous_after_otp'],failure=auth.AuthenticationRejected)
 exchange([challenge('password:'),challenge(otp),challenge(radius),done],
          ['otp','ambiguous_after_otp','otp_retry','password'])
-exchange([challenge('password:'),challenge('password:')],['otp','ambiguous_after_otp'],failure=session.Refused)
+exchange([generic,again,denied],['otp','ambiguous_after_otp','ambiguous_after_otp'],failure=auth.AuthenticationRejected)
 exchange([challenge('password:',authentication_state='failed_attempt'),denied],
          ['otp','otp_retry'],failure=auth.AuthenticationRejected)
 exchange([challenge(radius),challenge('password:',authentication_state='failed_attempt'),done],['otp','password','password'])
@@ -112,5 +119,5 @@ with patch.object(session, 'request', lambda kind,prompt,**fields: fields['facto
     assert [ike('challenge', text) for text in [otp,'password:',otp,password]] == ['otp','unknown','otp','password']
 if len(sys.argv) == 3:
     # Input to Tests/Menu. Contains only static, synthetic challenges.
-    Path(sys.argv[2]).write_text(json.dumps(transcripts[:4]))
+    Path(sys.argv[2]).write_text(json.dumps(transcripts[:5]))
 print('PASS CCC ClientHello, UserPass, MultiChallange, retry, ambiguity, cancellation, denial, timeout, diagnostics, IKE label isolation')

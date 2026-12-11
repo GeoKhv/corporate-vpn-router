@@ -78,6 +78,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var health = Health.idle, stage = "Отключено", note = "Выберите способ входа."
     var counters = [String:Int](), findings = [String:Finding]()
     var httpsProbe = [String:Any]()
+    var waitingForSecretReply = false
     var sleepTokens = [NSObjectProtocol](), requestKind: String?
     var activeScope: LoginScope?, pendingLogin: String?
     var settingsWindow: RouterWindow?, hiddenByUser = false
@@ -673,7 +674,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         useCode.isHidden = !browserMode || engine != nil || health == .ready
         if switching { setupBrowser.isHidden = true }
         leaveOfficial.isHidden = !switching
-        refreshMenuActions(); promptBox.isHidden = requestKind == nil
+        refreshMenuActions(); promptBox.isHidden = requestKind == nil && !waitingForSecretReply
+        secret.isEnabled = !waitingForSecretReply
+        submit.isEnabled = !waitingForSecretReply
         syncActions.isHidden = !syncing
         syncOpen.isHidden = syncState != "sign_in"
         syncContinue.isHidden = syncState != "done"
@@ -776,11 +779,13 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         else { stop(health == .ready ? "Сеанс завершён." : "Вход отменён.") }
 #endif
     }
-    func clearPrompt() {
+    func clearPrompt(waitingForReply: Bool = false) {
+        waitingForSecretReply = waitingForReply
         remember.isHidden = true; remember.state = .off; requestPrompt = ""
         secret.hideEcho(); _ = secret.abortEditing(); _ = username.abortEditing(); requestKind = nil; username.stringValue = ""; secret.stringValue = ""
         submit.keyEquivalent = ""; leaveOfficial.keyEquivalent = ""
-        promptLabel.stringValue = ""; promptBox?.isHidden = true
+        if !waitingForReply { promptLabel.stringValue = "" }
+        promptBox?.isHidden = !waitingForReply
     }
     func stop(_ reason: String) {
         pauseSync()
@@ -826,7 +831,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             guard !value.isEmpty else { return }
             if kind == "secret" && remember.state == .on { passwordAttempt.typed(value:value) }
         }
-        clearPrompt(); refresh(); reply(value)
+        let sentSecret = kind == "secret" || kind == "challenge"
+        if sentSecret { note = "Проверяем введённые данные…" }
+        clearPrompt(waitingForReply: sentSecret); refresh(); reply(value)
     }
     func connect(){
         if !syncBinding { pauseSync() }
@@ -1019,9 +1026,11 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 note = "Router отключает Check Point и готовит вход."
                 reply("accept"); refresh(); return
             }
+            waitingForSecretReply = false
             requestKind = kind; requestPrompt = msg["prompt"] as? String ?? ""
             promptLabel.stringValue = (kind == "trust" ? "Подтвердите привязку к шлюзу\n" : "") + (msg["prompt"] as? String ?? "")
             if kind == "secret" || kind == "challenge" {
+                note = msg["retry"] as? Bool == true ? "Проверьте введённые данные и попробуйте ещё раз." : "Введите данные для входа."
                 let tracked = passwordUser != nil && !browserMode
                 let asked: SecretPromptKind = tracked ? passwordAttempt.lastKind : .unknown
                 remember.isHidden = !tracked || !passwordAttempt.canRemember
@@ -1079,6 +1088,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             note = "Ответ браузера получен. Шлюз проверяет его для этой попытки."
             mark(1,.waiting,"ответ браузера получен")
         case "authenticated":
+            clearPrompt()
             mark(1,.ready,"шлюз принял вход"); stage = "Открытие туннеля"; note = "Ожидаем готовность туннеля и корпоративный DNS."
             if let scope = activeScope, let pendingLogin {
                 let previous = book.accounts.first(where: { $0.scope == scope })?.username
@@ -1126,7 +1136,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             let passwordRefused = refused && passwordAttempt.sentSaved && passwordAttempt.lastKind != .code
             if passwordRefused, let scope = activeScope, let user = passwordUser { discardPassword(scope,user) }
 
-            let reasons = ["MFA_REPEAT_STOPPED":"Вход не завершён. Начните заново или войдите через Passkey.",
+            let reasons = [
                            "OFFICIAL_VPN_NOT_IDLE":"Отключите официальный VPN.", "SOCKS_PORT_OCCUPIED":"Порт 1090 занят.",
                            "BROWSER_PORT_UNAVAILABLE":"Порт возврата 7779 занят другим приложением. Освободите его или выберите OTP + пароль.",
                            "OFFICIAL_GUI_HANDOFF_FAILED":"Не удалось штатно закрыть GUI Check Point или порт 7779 занят посторонним процессом.",

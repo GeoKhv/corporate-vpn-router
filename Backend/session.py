@@ -66,6 +66,8 @@ class FactorRequests:
         self.context = context
         for key in ('status','authenticated','state','account'):
             mfa_event(key + '_' + context[key])
+        for key in context['diagnostic_fields']:
+            mfa_event('field_' + key)
         for key in ('error','factor_hint','extra'):
             if context[key]:
                 mfa_event(key)
@@ -104,8 +106,6 @@ class FactorRequests:
                     (generic and known_otp and state == 'new_factor')):
                 factor = 'password'
             elif generic:
-                if self.ambiguous_after_otp:
-                    raise Refused('MFA_REPEAT_STOPPED')
                 self.ambiguous_after_otp = True
                 factor = 'ambiguous_after_otp'
             else:
@@ -125,7 +125,8 @@ class FactorRequests:
         if factor == 'unknown' and (role != 'unknown' or 'radius' in text):
             # A conflicting label or a status message is not a user instruction.
             prompt = ''
-        return request(kind, prompt, factor=factor, indeed=self.indeed and factor in ('otp','otp_retry'))
+        retry = bool(ctx and ctx['status'] == 'continue' and (ctx['error'] or ctx['state'] == 'failed_attempt'))
+        return request(kind, prompt, factor=factor, indeed=self.indeed and factor in ('otp','otp_retry'), retry=retry)
 
 
 class PrivateUI:
