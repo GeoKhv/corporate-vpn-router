@@ -315,13 +315,24 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         syncActions.isHidden = true
         var mainViews: [NSView] = [state, detail, syncActions, setupBrowser, method, accountRow, loginForm, promptBox, mainActions]
         #if CVR_SELECTIVE_TUN
-        siteHelpButton.title = "Не открывается рабочий сайт? Проверить адрес…"
+        siteHelpButton.title = "Проверить адрес сайта…"
         siteHelpButton.target = self
         siteHelpButton.action = #selector(checkSiteAddress)
         siteHelpButton.toolTip = "Укажите сайт, чтобы проверить, находит ли macOS его адрес через Router."
         mainViews.append(siteHelpButton)
         #endif
         attachColumn(makeColumn(mainViews), to: window, footer: footer)
+    }
+
+    func fitMainWindow() {
+        guard let window, let content = window.contentView else { return }
+        content.layoutSubtreeIfNeeded()
+        let fitting = content.fittingSize
+        let size = NSSize(width: max(510, ceil(fitting.width)), height: ceil(fitting.height))
+        guard size != content.bounds.size, size.height > 0 else { return }
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame, display: true)
     }
 #if CVR_SELECTIVE_TUN
     func chooseGatewaySite(_ sites: [String], completion: @escaping (String?) -> Void) {
@@ -681,6 +692,10 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         syncOpen.isHidden = syncState != "sign_in"
         syncContinue.isHidden = syncState != "done"
         if syncing { for view in [method, accountRow, loginForm, mainActions, setupBrowser, promptBox, echo] as [NSView] { view.isHidden = true } }
+        #if CVR_SELECTIVE_TUN
+        if connectionPhase == .connected { method.isHidden = true }
+        #endif
+        fitMainWindow()
         item.button?.image = displayedHealth.dot()
         item.button?.title = " " + displayedHealth.menuTitle; item.button?.toolTip = "Corporate VPN Router · " + displayedStage
         item.button?.setAccessibilityLabel("Corporate VPN Router · " + displayedStage)
@@ -1054,7 +1069,6 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             leaveOfficial.keyEquivalent = switching ? "\u{1b}" : ""
             submit.bezelStyle = .rounded
             submit.bezelColor = .systemGreen
-            if !switching { window.setContentSize(NSSize(width:570,height:446)) }
             refresh()
             // The gateway asks for input seconds after "Подключить"; by then the
             // window may be closed, behind Check Point's GUI or another app.

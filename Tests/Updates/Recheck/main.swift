@@ -77,6 +77,31 @@ owner.promptBox.isHidden = true
 owner.setupBrowser.isHidden = true
 owner.siteHelpButton.isHidden = true
 
+// A short connected screen must expand for a password, then return to its original size.
+owner.method.isHidden = true
+owner.loginForm.isHidden = true
+owner.syncActions.isHidden = true
+owner.username.isHidden = true
+owner.leaveOfficial.isHidden = true
+owner.siteHelpButton.isHidden = false
+owner.label.stringValue = "Подключено"
+owner.detail.stringValue = "Рабочие маршруты подключены."
+owner.fitMainWindow()
+let compactHeight = owner.window.contentView!.bounds.height
+let topEdge = owner.window.frame.maxY
+require(compactHeight < 310, "connected screen fits its controls: \(compactHeight)")
+owner.promptBox.isHidden = false
+owner.promptLabel.stringValue = "Рабочий пароль"
+owner.remember.isHidden = false
+owner.fitMainWindow()
+let expandedHeight = owner.window.contentView!.bounds.height
+require(expandedHeight > compactHeight + 60 && abs(owner.window.frame.maxY - topEdge) < 1,
+        "password screen grows below the title bar: \(expandedHeight)")
+owner.promptBox.isHidden = true
+owner.fitMainWindow()
+require(abs(owner.window.contentView!.bounds.height - compactHeight) < 1, "window shrinks after input")
+print("PASS window layout: connected \(Int(compactHeight)) pt, with password form \(Int(expandedHeight)) pt")
+
 func checkButtonLayout() {
     let content = owner.window.contentView!
     content.layoutSubtreeIfNeeded()

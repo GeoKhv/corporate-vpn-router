@@ -80,6 +80,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         installButton.isEnabled = actionItem.isEnabled
         resultLabel.stringValue = busy ? "" : noUpdateAt.map { Self.noUpdateMessage(checked: $0) } ?? status
         resultLabel.isHidden = resultLabel.stringValue.isEmpty
+        owner?.fitMainWindow()
         changed?()
     }
     @objc private func dateChanged(_ notification: Notification) {
