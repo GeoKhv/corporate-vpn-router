@@ -25,8 +25,6 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     var total: UInt64 = 0, received: UInt64 = 0
     var checkItem = NSMenuItem(), actionItem = NSMenuItem(), cancelItem = NSMenuItem(), automaticItem = NSMenuItem()
     let windowCheckItem = NSMenuItem()
-    let controls = NSStackView()
-    private var manualCheckRequested = false
     let button = NSButton()
     let installButton = NSButton()
     let resultLabel = NSTextField(wrappingLabelWithString: "")
@@ -87,14 +85,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         windowCheckItem.title = checkItem.title
         windowCheckItem.isEnabled = checkItem.isEnabled
         windowCheckItem.toolTip = resultLabel.stringValue
-        button.isHidden = installButton.isHidden
-        controls.isHidden = installButton.isHidden
-        let quietCheck = noUpdateAt != nil && !manualCheckRequested
-        resultLabel.isHidden = resultLabel.stringValue.isEmpty || quietCheck
-        if busy && manualCheckRequested {
-            resultLabel.stringValue = checkingTitle
-            resultLabel.isHidden = false
-        }
+        resultLabel.isHidden = resultLabel.stringValue.isEmpty
         owner?.fitMainWindow()
         changed?()
     }
@@ -132,7 +123,6 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     }
     @objc func check() {
         guard !installationRequested, !preparing, !recheckAfterDismiss else { return }
-        manualCheckRequested = true
         if foundReply != nil { dismissOffer(recheck: true) }
         else if updater.canCheckForUpdates {
             status = checkingTitle
@@ -149,7 +139,6 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         reply(.dismiss)
     }
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-        if updateCheck == .updatesInBackground && !recheckAfterDismiss { manualCheckRequested = false }
         if status == checkingTitle && !recheckAfterDismiss { status = "" }
         refreshWhenUpdaterSettles()
     }

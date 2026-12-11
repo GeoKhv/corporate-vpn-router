@@ -328,34 +328,36 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         edit = item("Изменить пользователя…", #selector(changeLogin))
         forget = item("Забыть пароль", #selector(forgetPassword))
         _ = item("Диагностика…", #selector(diagnose))
-        actions.addItem(.separator())
         #if CVR_UPDATES
-        if let updates { actions.addItem(updates.windowCheckItem) }
+        if let updates {
+            actions.addItem(.separator())
+            actions.addItem(updates.windowCheckItem)
+        }
         #endif
-        _ = item("GitHub · @geokhv", #selector(openProject))
+        let header = NSStackView()
+        header.distribution = .gravityAreas
+        header.setViews([state], in: .leading)
+        header.setViews([more], in: .trailing)
 
-        let version = NSTextField(labelWithString: "v\(productDisplayVersion)")
-        version.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        version.textColor = .secondaryLabelColor
-        let utilityRow = NSStackView()
-        utilityRow.distribution = .gravityAreas
-        utilityRow.setViews([version], in: .leading)
-        utilityRow.setViews([more], in: .trailing)
-        let divider = NSBox()
-        divider.boxType = .separator
+        let motto = NSTextField(labelWithString: "Trust me, I'm an engineer.")
+        let author = NSTextField(labelWithString: "Made by @geokhv ·")
+        let version = NSTextField(labelWithString: "· v\(productDisplayVersion)")
+        for text in [motto, author, version] { text.font = .systemFont(ofSize: 10); text.textColor = .secondaryLabelColor }
+        let github = NSButton(title: "GitHub", target: self, action: #selector(openProject))
+        github.isBordered = false; github.bezelStyle = .inline; github.font = .systemFont(ofSize: 10)
+        github.contentTintColor = .linkColor
+        github.toolTip = "https://github.com/GeoKhv/corporate-vpn-router"
+        let byline = NSStackView(views: [author, github, version]); byline.spacing = 3
         #if CVR_UPDATES
-        let updateControls = updates!.controls
+        let updateControls = NSStackView()
         updateControls.distribution = .gravityAreas
         updateControls.setViews([updates!.button, updates!.installButton], in: .center)
         updateControls.spacing = 8
-        let footer = makeColumn([divider, updates!.resultLabel, updateControls, utilityRow], spacing: 6)
-        updateControls.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+        let footer = makeColumn([motto, byline, updateControls, updates!.resultLabel], spacing: 2)
         #else
-        let footer = makeColumn([divider, utilityRow], spacing: 6)
+        let footer = makeColumn([motto, byline], spacing: 1)
         #endif
         footer.alignment = .centerX
-        divider.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
-        utilityRow.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
         footer.setContentHuggingPriority(.required, for: .vertical)
         syncOpen = NSButton(title: "Открыть Check Point", target: self, action: #selector(openCheckpoint))
         syncContinue = NSButton(title: "Продолжить", target: self, action: #selector(syncProceed))
@@ -363,7 +365,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         for button in [syncOpen, syncContinue] { button.controlSize = .large; button.font = .systemFont(ofSize: 15, weight: .semibold) }
         syncActions = NSStackView(views: [syncOpen, syncContinue, NSButton(title:"Отменить",target:self,action:#selector(cancelSync))])
         syncActions.isHidden = true
-        var mainViews: [NSView] = [state, detail, syncActions, setupBrowser, identityRow, loginForm, promptBox, mainActions]
+        var mainViews: [NSView] = [header, detail, syncActions, setupBrowser, identityRow, loginForm, promptBox, mainActions]
         #if CVR_SELECTIVE_TUN
         siteHelpButton.title = "Проверить адрес сайта…"
         siteHelpButton.isBordered = false
@@ -374,6 +376,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         mainViews.append(siteHelpButton)
         #endif
         attachColumn(makeColumn(mainViews), to: window, footer: footer)
+        header.widthAnchor.constraint(greaterThanOrEqualTo: detail.widthAnchor).isActive = true
     }
 
     func fitMainWindow() {
