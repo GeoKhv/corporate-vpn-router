@@ -116,6 +116,9 @@ extension BetaMenu {
             startAuthentication()
         } else if connectionPhase == .activatingRoutes && selective.ready {
             connectionPhase = .connected
+            #if CVR_UPDATES
+            updates?.checkInBackgroundIfEnabled()
+            #endif
             repairingAttempt = nil; repairTarget = nil
             health = .ready; stage = "Подключено"; note = "Рабочие маршруты подключены."
             playConnectedSound()

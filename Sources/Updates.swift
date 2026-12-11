@@ -18,6 +18,8 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     var cancelAction: (() -> Void)?
     var foundReply: ((SPUUserUpdateChoice) -> Void)?
     private var checkAvailabilityObservation: NSKeyValueObservation?
+    private var sessionObservation: NSKeyValueObservation?
+    private var readyForCheck: Bool { updater.canCheckForUpdates && !updater.sessionInProgress }
     private var recheckAfterDismiss = false
     var installationRequested = false
     var preparing = false
@@ -28,8 +30,28 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     let button = NSButton()
     let installButton = NSButton()
     let resultLabel = NSTextField(wrappingLabelWithString: "")
+    let versionButton = NSButton()
+    lazy var details: NSStackView = {
+        let actions = NSStackView()
+        actions.distribution = .gravityAreas
+        actions.setViews([button, installButton], in: .center)
+        actions.spacing = 8
+        let panel = makeColumn([actions, resultLabel], spacing: 2)
+        panel.alignment = .centerX
+        panel.isHidden = true
+        return panel
+    }()
+
     init(owner: BetaMenu) {
         self.owner = owner; super.init()
+        versionButton.target = self
+        versionButton.action = #selector(toggleDetails)
+        versionButton.bezelStyle = .inline
+        versionButton.isBordered = false
+        versionButton.font = .systemFont(ofSize: 11, weight: .medium)
+        versionButton.contentTintColor = .linkColor
+        versionButton.imagePosition = .imageTrailing
+        updateVersionButton()
         // Even if macOS translocates execution, update the verified persistent
         // installation, never Downloads or the read-only translocation mount.
         let installed = Bundle(url: owner.paths.app) ?? .main
@@ -42,7 +64,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         automaticItem = menu.addItem(withTitle: "Проверять обновления автоматически", action: #selector(toggleAutomatic), keyEquivalent: "")
         for item in [checkItem, actionItem, cancelItem, automaticItem] { item.target = self }
         windowCheckItem.target = self
-        windowCheckItem.action = #selector(check)
+        windowCheckItem.action = #selector(checkFromWindowMenu)
         button.target = self; button.action = #selector(check)
         installButton.title = "Установить…"
         installButton.target = self; installButton.action = #selector(install)
@@ -61,20 +83,54 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         checkAvailabilityObservation = updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, _ in
             self?.refreshWhenUpdaterSettles()
         }
+        sessionObservation = updater.observe(\.sessionInProgress, options: [.new]) { [weak self] _, _ in
+            self?.refreshWhenUpdaterSettles()
+        }
         do {
             try updater.start()
             // Explicit startup check even if a previous launch checked recently.
-            if updater.automaticallyChecksForUpdates { updater.checkForUpdatesInBackground() }
+            checkInBackgroundIfEnabled()
         } catch { status = "Обновления: " + error.localizedDescription }
         refresh()
     }
+    func checkInBackgroundIfEnabled() {
+        guard updater.automaticallyChecksForUpdates, readyForCheck, foundReply == nil, !recheckAfterDismiss,
+              !installationRequested, !preparing else { return }
+        updater.checkForUpdatesInBackground()
+    }
+
+    private func updateVersionButton() {
+        let offer = foundReply == nil ? nil : version
+        versionButton.title = "v" + productDisplayVersion + (offer == nil ? "" : " ●")
+        versionButton.image = NSImage(systemSymbolName: details.isHidden ? "chevron.down" : "chevron.up",
+                                      accessibilityDescription: nil)
+        let action = details.isHidden ? "Показать обновления" : "Скрыть обновления"
+        let hint = offer.map { "Доступна версия " + $0 + ". " + action } ?? action
+        versionButton.toolTip = hint
+        versionButton.setAccessibilityLabel("Версия " + productDisplayVersion + ". " + hint)
+        versionButton.setAccessibilityExpanded(!details.isHidden)
+    }
+
+    func setDetailsExpanded(_ expanded: Bool) {
+        details.isHidden = !expanded
+        updateVersionButton()
+        owner?.fitMainWindow()
+    }
+
+    @objc private func toggleDetails() { setDetailsExpanded(details.isHidden) }
+
+    @objc private func checkFromWindowMenu() {
+        setDetailsExpanded(true)
+        check()
+    }
+
     func refresh() {
         let checking = updater.sessionInProgress && !updater.canCheckForUpdates &&
             foundReply == nil && !installationRequested && !preparing && cancelAction == nil
         let busy = checking || recheckAfterDismiss || status == checkingTitle
         let title = busy ? checkingTitle : checkTitle
         checkItem.title = foundReply != nil ? "Проверить обновления снова" : title
-        checkItem.isEnabled = !installationRequested && !preparing && !recheckAfterDismiss && (foundReply != nil || updater.canCheckForUpdates)
+        checkItem.isEnabled = !installationRequested && !preparing && !recheckAfterDismiss && (foundReply != nil || readyForCheck)
         actionItem.isHidden = foundReply == nil; actionItem.isEnabled = !installationRequested
         cancelItem.isHidden = cancelAction == nil || preparing
         automaticItem.state = updater.automaticallyChecksForUpdates ? .on : .off
@@ -86,6 +142,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         windowCheckItem.isEnabled = checkItem.isEnabled
         windowCheckItem.toolTip = resultLabel.stringValue
         resultLabel.isHidden = resultLabel.stringValue.isEmpty
+        updateVersionButton()
         owner?.fitMainWindow()
         changed?()
     }
@@ -124,7 +181,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     @objc func check() {
         guard !installationRequested, !preparing, !recheckAfterDismiss else { return }
         if foundReply != nil { dismissOffer(recheck: true) }
-        else if updater.canCheckForUpdates {
+        else if readyForCheck {
             status = checkingTitle
             refresh()
             updater.checkForUpdates()
@@ -148,7 +205,7 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         // when that probe finishes. Wait a turn for both Sparkle flags to settle.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if self.recheckAfterDismiss && self.updater.canCheckForUpdates && !self.updater.sessionInProgress {
+            if self.recheckAfterDismiss && self.readyForCheck {
                 self.recheckAfterDismiss = false
                 self.check()
             }
@@ -210,7 +267,10 @@ final class RouterUpdates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     }
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
         status = "Ошибка обновления — повторить проверку"; record("error",error:error)
-        owner?.note = "Обновление не установлено: " + error.localizedDescription; owner?.refresh()
+        if installationRequested {
+            owner?.note = "Обновление не установлено: " + error.localizedDescription
+            owner?.refresh()
+        }
         acknowledgement(); refresh()
     }
     func showDownloadInitiated(cancellation: @escaping () -> Void) {

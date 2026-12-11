@@ -118,6 +118,12 @@ func checkButtonLayout() {
     }
 }
 
+require(driver.details.isHidden && !driver.versionButton.title.contains("●"), "clean launch has a compact footer")
+driver.versionButton.performClick(nil)
+owner.window.contentView!.layoutSubtreeIfNeeded()
+require(!driver.details.isHidden && owner.window.contentView!.bounds.height > compactHeight, "version opens the update panel")
+driver.versionButton.performClick(nil)
+require(driver.details.isHidden && owner.window.contentView!.bounds.height == compactHeight, "version collapses the panel")
 let background = args[0] == "background"
 if background { try offer(25) }
 driver.start(menu: NSMenu())
@@ -134,13 +140,15 @@ if background {
     require(driver.button.title == "Проверить обновления", "idle button names its action")
     require(driver.resultLabel.stringValue.contains("проверено сегодня в "), "background success dates the result")
     require(!driver.resultLabel.isHidden && !driver.button.isHidden, "footer shows the last successful background check")
-    checkButtonLayout()
+    require(driver.details.isHidden, "background check leaves the panel closed")
     require(owner.more.menu?.items.contains(driver.windowCheckItem) == true && driver.windowCheckItem.isEnabled,
             "manual check is reachable in the window menu")
     try offer(26)
-    NSApp.sendAction(driver.windowCheckItem.action!, to: driver.windowCheckItem.target, from: driver.windowCheckItem)
+    owner.syncPaused = true
+    owner.show() // reopening the hidden window requests a fresh background check
 } else {
     try offer(25)
+    driver.versionButton.performClick(nil)
     driver.button.performClick(nil)
     require(driver.button.title == "Проверяем…", "immediate feedback on manual check")
     waitFor("dated result and available retry") {
@@ -151,6 +159,18 @@ if background {
     driver.check()
 }
 waitFor("initial 0.3.26 offer") { driver.version == "0.3.26" && driver.foundReply != nil }
+require(driver.versionButton.title.contains("●"), "a verified offer marks the installed version")
+if background {
+    require(driver.details.isHidden, "the background offer does not open the panel")
+    driver.versionButton.performClick(nil)
+}
+_ = owner.windowShouldClose(owner.window)
+require(driver.details.isHidden && driver.versionButton.title.contains("●"), "closing resets disclosure and retains the offer")
+owner.syncPaused = true
+owner.show()
+require(driver.details.isHidden && driver.foundReply != nil && driver.versionButton.toolTip?.contains("0.3.26") == true,
+        "reopening preserves the marked offer and leaves the panel collapsed")
+driver.versionButton.performClick(nil)
 require(driver.button.title == "Проверить обновления" && !driver.installButton.isHidden, "check and install remain distinct")
 checkButtonLayout()
 try offer(27)
@@ -163,6 +183,7 @@ choose("Отмена", in: driver)
 waitFor("Cancel clears the offer and restores the check button") {
     driver.foundReply == nil && !driver.updater.sessionInProgress && driver.button.isEnabled
 }
+require(!driver.versionButton.title.contains("●"), "dismissing the offer clears its indicator")
 checkButtonLayout()
 driver.button.performClick(nil)
 waitFor("cancelled version can still be offered") { driver.version == "0.3.28" && driver.foundReply != nil }

@@ -341,22 +341,23 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 
         let motto = NSTextField(labelWithString: "Trust me, I'm an engineer.")
         let author = NSTextField(labelWithString: "Made by @geokhv ·")
-        let version = NSTextField(labelWithString: "· v\(productDisplayVersion)")
-        for text in [motto, author, version] { text.font = .systemFont(ofSize: 10); text.textColor = .secondaryLabelColor }
+        let separator = NSTextField(labelWithString: "·")
+        for text in [motto, author, separator] { text.font = .systemFont(ofSize: 10); text.textColor = .secondaryLabelColor }
         let github = NSButton(title: "GitHub", target: self, action: #selector(openProject))
         github.isBordered = false; github.bezelStyle = .inline; github.font = .systemFont(ofSize: 10)
         github.contentTintColor = .linkColor
         github.toolTip = "https://github.com/GeoKhv/corporate-vpn-router"
-        let byline = NSStackView(views: [author, github, version]); byline.spacing = 3
         #if CVR_UPDATES
-        let updateControls = NSStackView()
-        updateControls.distribution = .gravityAreas
-        updateControls.setViews([updates!.button, updates!.installButton], in: .center)
-        updateControls.spacing = 8
-        let footer = makeColumn([motto, byline, updateControls, updates!.resultLabel], spacing: 2)
+        let byline = NSStackView(views: [author, github, separator, updates!.versionButton])
+        let footer = makeColumn([motto, byline, updates!.details], spacing: 2)
         #else
+        let version = NSTextField(labelWithString: "v\(productDisplayVersion)")
+        version.font = author.font
+        version.textColor = author.textColor
+        let byline = NSStackView(views: [author, github, separator, version])
         let footer = makeColumn([motto, byline], spacing: 1)
         #endif
+        byline.spacing = 3
         footer.alignment = .centerX
         footer.setContentHuggingPriority(.required, for: .vertical)
         syncOpen = NSButton(title: "Открыть Check Point", target: self, action: #selector(openCheckpoint))
@@ -584,6 +585,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 #endif
     }
     @objc func show() {
+        #if CVR_UPDATES
+        if !window.isVisible || window.isMiniaturized { updates?.checkInBackgroundIfEnabled() }
+        #endif
         hiddenByUser = false
         if window.isMiniaturized { window.deminiaturize(nil) }
         // A menu bar (LSUIElement) app is not brought forward reliably by the
@@ -597,6 +601,9 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender == window {
+            #if CVR_UPDATES
+            updates?.setDetailsExpanded(false)
+            #endif
             hiddenByUser = true; secret.hideEcho()
             if syncBinding { cancelSync() }
             else { invalidateSyncPoll(); syncStarted = false }
