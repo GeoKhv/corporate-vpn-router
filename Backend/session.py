@@ -2,27 +2,42 @@
 """Single interactive SLIM session, using anonymous pipes to the menu app."""
 import asyncio
 from collections import deque
-import errno, fcntl, ipaddress, json, logging, os, signal, socket, struct, subprocess, sys, time, threading
+import ipaddress, json, logging, os, re, socket, struct, sys, time
 from pathlib import Path
 from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 from trust import DATA, anchor, Refused
 from tls_policy import install as install_tls_policy, require_strict, close_control, tls_name
+import oslayer
+SYSTEM = oslayer.current()
 RESILIENT = (ROOT.parent/'ConnectionResilience.json').exists()
 RUN=DATA/'SSL'
 STATE={}
 def status(stage, **values):
     STATE.update(stage=stage, **values)
     print(json.dumps({'stage':stage,**values}),flush=True)
+def error_place(error):
+    """Where an error was raised: file, line and function of the last frames. Code only, no values."""
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)[-4:] if error is not None else []
+    return [f'{Path(frame.filename).name}:{frame.lineno}:{frame.name}' for frame in frames]
+def trace(event, **fields):
+    """Diagnostic log, when this process has one; never values typed by the user."""
+    for name in ('engine_log', 'connection_trace'):
+        module = sys.modules.get(name)
+        if module is not None:
+            module.emit(event, **fields)
 def request(kind,prompt, **fields):
     # No idle persistent control socket waits alongside a human MFA prompt.
     close_control()
+    trace('engine_question', kind=kind, factor=fields.get('factor'), transport=fields.get('transport'))
     print(json.dumps({'request':kind,'prompt':str(prompt)[:300], **fields}),flush=True)
     line=sys.stdin.buffer.readline(8193)
     if not line or len(line)>8192: raise Refused('INPUT_CANCELLED')
     answer=json.loads(line)
     if not isinstance(answer,str): raise Refused('INPUT_CANCELLED')
+    trace('answer_received', kind=kind, factor=fields.get('factor'))
     return answer
 def factor_role(label):
     import re
@@ -165,23 +180,16 @@ def confirm_other_ca(host,digest):
     value=request('gateway_fingerprint', 'Для '+host+' нужен другой удостоверяющий центр. Введите SHA-256 сертификата CA шлюза из доверенного канала ИТ. Если его нет, отмените вход.')
     return value.strip().replace(':','').replace(' ','').lower()==digest
 
+def run_loop(coroutine):
+    factory = SYSTEM.event_loop_factory()
+    return asyncio.run(coroutine) if factory is None else asyncio.run(coroutine, loop_factory=factory)
 def guard_parent():
-    parent=os.getppid()
-    if parent==1: os._exit(2)
-    def watch():
-        while os.getppid()==parent: time.sleep(0.25)
-        os._exit(2)
-    threading.Thread(target=watch,daemon=True).start()
+    SYSTEM.watch_parent(lambda: os._exit(2))
 class PacketDevice:
     def __init__(self):
-        self.sock, self.peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-        # Darwin defaults to only 2 KiB per message / 4 KiB receive queue.
-        # A short TLS-certificate burst can produce ENOBUFS after two packets.
-        # These options apply to this socketpair only, never system sysctls.
-        for endpoint in (self.sock, self.peer):
-            endpoint.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
-            endpoint.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
-        self.sock.setblocking(False)
+        # A private datagram link to the SOCKS worker; see oslayer.PacketChannel.
+        self.channel = SYSTEM.packet_channel()
+        self.sock = self.channel.local
         self.pending = deque()
         self.pending_bytes = 0
         self.retry = None
@@ -207,9 +215,8 @@ class PacketDevice:
                     self.counts[direction + '_dns'] += 1
 
     def read(self):
-        try:
-            data = self.sock.recv(65535)
-        except BlockingIOError:
+        data = self.channel.receive()
+        if data is None:
             return None
         # ocproxy cb_housekeeping writes a zero-length datagram every second
         # to test the parent fd. It is not an IP packet. Upstream SocketPairDev
@@ -241,7 +248,7 @@ class PacketDevice:
             try:
                 written = self.sock.send(packet)
             except OSError as error:
-                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS):
+                if not self.channel.would_block(error):
                     raise
                 self.counts['backpressure_events'] += 1
                 if self.transport:
@@ -259,8 +266,7 @@ class PacketDevice:
         if self.retry:
             self.retry.cancel()
         self.pending.clear()
-        self.sock.close()
-        self.peer.close()
+        self.channel.close()
 
     def fileno(self):
         return self.sock.fileno()
@@ -301,31 +307,26 @@ class PacketVNA:
     def up(self):
         if self.is_up or not self.dns or not self.addr:
             raise RuntimeError('INVALID_PACKET_CONFIGURATION')
-        lifetime_read, self.lifetime = os.pipe()
-        packet_fd = self.dev.peer.fileno()
-        env = {'VPNFD': str(packet_fd), 'INTERNAL_IP4_ADDRESS': self.addr,
+        self.lifetime = SYSTEM.lifeline()
+        lifetime_end, packet_end = self.lifetime.child_end(), self.dev.channel.child_end()
+        env = {'VPNFD': str(packet_end.token), 'INTERNAL_IP4_ADDRESS': self.addr,
                'INTERNAL_IP4_DNS': ' '.join(self.dns), 'INTERNAL_IP4_MTU': '1400'}
         if 'CVR_RDP_HOST' in os.environ:
             env['CVR_RDP_HOST'] = os.environ['CVR_RDP_HOST']
-        self.proc = subprocess.Popen([sys.executable, '-I', '-B', str(ROOT / 'proxy_supervisor.py'), str(lifetime_read)],
-            pass_fds=(packet_fd, lifetime_read), env=env, start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        os.close(lifetime_read)
-        self.dev.peer.close()
+        self.proc = SYSTEM.spawn_worker([sys.executable, '-I', '-B', str(ROOT / 'proxy_supervisor.py'), str(lifetime_end.token)],
+            env, (packet_end, lifetime_end), group=True)
+        self.lifetime.release_child_end()
+        self.dev.channel.release_child_end()
         self.is_up = True
         status('socks_starting', socks_port=1090, corporate_dns_count=len(self.dns), search_domains=getattr(self, "search_domains", []))
 
     def close(self):
         self.is_up = False
         if self.lifetime is not None:
-            os.close(self.lifetime)
+            self.lifetime.close()
             self.lifetime = None
         if self.proc:
-            try:
-                self.proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-                self.proc.wait(timeout=3)
+            SYSTEM.stop_worker(self.proc, timeout=3)
         self.dev.close()
 
 
@@ -338,10 +339,11 @@ async def dataplane(session, address, context, client, ranges):
     def signal_stop():
         STATE['close_reason'] = 'local_signal'
         stop.set()
-    loop.add_signal_handler(signal.SIGINT, signal_stop)
-    loop.add_signal_handler(signal.SIGTERM, signal_stop)
+    SYSTEM.on_stop(loop, signal_stop)
     def safe_async_error(_loop, details):
         error = details.get('exception')
+        trace('dataplane_error', error=type(error).__name__ if error else None, errno=getattr(error, 'errno', None),
+              where=error_place(error), callback=str(details.get('handle') or details.get('message') or '')[:120].split(' at ')[0])
         status('dataplane_error', error_type=type(error).__name__ if error else 'ASYNC_ERROR')
         stop.set()
     loop.set_exception_handler(safe_async_error)
@@ -382,6 +384,7 @@ async def dataplane(session, address, context, client, ranges):
         status('ssl_hello_waiting')
         start = time.monotonic()
         ready = False
+        probe_errors = set()
         next_stats=0
         while not stop.is_set():
             if ready and (protocol.is_ka_timeout() or protocol.is_auth_timeout()):
@@ -392,26 +395,33 @@ async def dataplane(session, address, context, client, ranges):
             if not ready and time.monotonic() - start > 20:
                 raise Refused('SSL_HELLO_TIMEOUT')
             if adapter.proc and adapter.proc.poll() is not None:
+                trace('socks_supervisor_exited', code=adapter.proc.returncode)
                 raise Refused('PROXY_EXITED')
             if adapter.is_up and not ready:
                 try:
                     reader, writer = await asyncio.open_connection('127.0.0.1', 1090)
-                    writer.write(b'\x05\x01\x00')
-                    await writer.drain()
-                    greeting = await asyncio.wait_for(reader.readexactly(2), 2)
-                    writer.close()
-                    await writer.wait_closed()
+                    try:
+                        writer.write(b'\x05\x01\x00')
+                        await writer.drain()
+                        greeting = await asyncio.wait_for(reader.readexactly(2), 2)
+                    finally:
+                        writer.close()
                     if greeting != b'\x05\x00':
                         raise RuntimeError('BAD_SOCKS_GREETING')
-                    ids=subprocess.run(['/usr/sbin/lsof','-nP','-a','-iTCP:1090','-sTCP:LISTEN','-Fp'],capture_output=True,timeout=8).stdout.splitlines()
-                    ids=[row for row in ids if row.startswith(b'p')]
-                    if len(ids)!=1 or not ids[0][1:].isdigit(): raise Refused('SOCKS_OWNER_NOT_VERIFIED')
-                    parent=subprocess.run(['/bin/ps','-o','ppid=','-p',ids[0][1:].decode()],capture_output=True,timeout=4)
-                    if parent.stdout.strip()!=str(adapter.proc.pid).encode(): raise Refused('SOCKS_OWNER_NOT_VERIFIED')
+                    ids=SYSTEM.listener_pids(1090,timeout=8)
+                    if len(ids)!=1 or not ids[0].isdigit(): raise Refused('SOCKS_OWNER_NOT_VERIFIED')
+                    if SYSTEM.parent_pid(int(ids[0]))!=adapter.proc.pid: raise Refused('SOCKS_OWNER_NOT_VERIFIED')
                     ready = True
                     status('connected', socks_port=1090)
-                except ConnectionRefusedError:
-                    pass
+                except (ConnectionError, TimeoutError, asyncio.IncompleteReadError) as error:
+                    # ocproxy is still starting: on Windows a refused or half-open loopback
+                    # connect can take seconds and end in a reset or timeout. Retried until
+                    # the hello window above runs out; each reason is written once.
+                    reason = type(error).__name__
+                    if reason not in probe_errors:
+                        probe_errors.add(reason)
+                        trace('socks_probe_retry', error=reason, errno=getattr(error, 'errno', None),
+                              ms=round((time.monotonic() - start) * 1000))
             try:
                 await asyncio.wait_for(stop.wait(), 0.5)
             except asyncio.TimeoutError:
@@ -425,6 +435,15 @@ async def dataplane(session, address, context, client, ranges):
         closing = True
         if transport:
             transport.abort()
+        # The packet socket is still in the loop's wait list (cpyvpn adds it and never removes it).
+        # Closing it there makes Windows select() fail with WinError 10038 on the next turn and
+        # hides the real reason the session ended, so it leaves the loop first.
+        sock = getattr(adapter.dev, 'sock', None)
+        if sock is not None:
+            try:
+                loop.remove_reader(sock)
+            except (OSError, ValueError):
+                pass
         adapter.close()
         STATE['packet_counters'] = adapter.dev.counts
         status('dataplane_closed', socks_port=None)
@@ -432,13 +451,17 @@ async def dataplane(session, address, context, client, ranges):
 
 
 def main():
+    global anchor, status
     os.umask(0o077)
+    if SYSTEM.name == 'windows':
+        # Windows: engine.log beside router.log, always on (engine_log.py).
+        import engine_log
+        status = engine_log.engine_status(status, DATA, os.environ.get('ROUTER_VERSION', ''))
     # Only a separately signed private diagnostic candidate contains this marker.
     # Normal builds retain their existing network behavior and logging policy.
     if (ROOT.parent/'ConnectionDiagnostic.json').exists():
         import connection_trace, trust
         connection_trace.install(DATA/'Selective'/'ConnectionDiagnostics')
-        global anchor, status
         anchor = trust.anchor
         original_status = status
         def traced_status(stage, **values):
@@ -454,8 +477,7 @@ def main():
         status = traced_status
     guard_parent()
     RUN.mkdir(parents=True,mode=0o700,exist_ok=True)
-    lock=(RUN/'instance.lock').open('a')
-    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    lock=SYSTEM.lock_instance(RUN/'instance.lock')
     if RESILIENT:
         import connection_resilience
         def report_transport(name, fields):
@@ -480,6 +502,8 @@ def main():
     address,context=anchor(approve, confirm_other_ca=confirm_other_ca, require_idle=False, report_dns=status, resilient=RESILIENT)
     status('gateway_anchor_verified')
     from cpyvpn import auth,client,utils,ssl_ctx,cfg
+    import sign_in_log
+    sign_in_log.install(utils, auth, cfg)
     install_tls_policy(ssl_ctx,utils,address,context,resilient=RESILIENT)
     options=SimpleNamespace(server=address,nocert=False,mode='a',realm='',user='',
         os='Darwin',ct='TRAC',force_logout=False,cookies=None,support_saml=browser)
@@ -497,9 +521,16 @@ def main():
     if len(realms) != 1:
         raise Refused(('BROWSER_NOT_ADVERTISED' if not realms else 'BROWSER_REALM_AMBIGUOUS') if browser else 'EXPECTED_TWO_FACTOR_REALM_NOT_FOUND')
     realm = realms[0]
+    trace('realms', offered=len(session.gw_info.realms), matching=len(realms), wanted=factors,
+          realm=realm.get('id') if isinstance(realm.get('id'), str) else None,
+          labels=[str((v.get('custom_display_labels') or {}).get('password', ''))[:60]
+                  for _, v in sorted(realm.get('factors', {}).items())],
+          roles=[factor_role((v.get('custom_display_labels') or {}).get('password'))
+                 for _, v in sorted(realm.get('factors', {}).items())])
     from ipsec_session import select_transport, gateway_snapshot, run_ipsec
     status('transport_preflight')
     transport = select_transport(address, context, cfg, utils)
+    trace('transport_chosen', transport=transport)
     if transport == 'ipsec' and browser:
         raise Refused('IPSEC_BROWSER_UNSUPPORTED')
     from official_handoff import prepare
@@ -521,7 +552,11 @@ def main():
             from browser_auth import authenticate
             def launch(url):
                 handler = request('browser', '', url=url)
-                if not handler.startswith('/') or not handler.endswith('.app'):
+                if SYSTEM.name == 'windows':
+                    # The browser executable the app opened, as an absolute path.
+                    if not re.fullmatch(r'[A-Za-z]:\\[^<>"|?*\n]+\.exe', handler, re.I):
+                        raise Refused('BROWSER_OPEN_FAILED')
+                elif not handler.startswith('/') or not handler.endswith('.app'):
                     raise Refused('BROWSER_OPEN_FAILED')
                 return handler
             username = authenticate(session, realm, receipt['site'], address, context, launch, status)
@@ -545,6 +580,8 @@ def main():
             try:
                 session.init()
             except auth.AuthenticationRejected:
+                # The gateway's own reason, as words from a fixed list (sign_in_log).
+                STATE.update(sign_in_log.refusal())
                 raise Refused('AUTHENTICATION_REJECTED') from None
         status('authenticated')
         session.auth_obj.login=session.auth_obj.pwd=None
@@ -552,7 +589,7 @@ def main():
         ranges=utils.get_ranges(session.auth_obj.url,session.auth_obj.sid)
         status('ranges_received')
         close_control()
-        asyncio.run(dataplane(session,address,context,client,ranges))
+        run_loop(dataplane(session,address,context,client,ranges))
     except BaseException:
         STATE.setdefault('failure_stage', STATE.get('stage'))
         raise
@@ -566,6 +603,8 @@ if __name__=='__main__':
         main()
         status('disconnected')
     except BaseException as error:
+        if not isinstance(error, Refused):
+            trace('error_place', error=type(error).__name__, errno=getattr(error, 'errno', None), where=error_place(error))
         cause = error.__cause__ if isinstance(error.__cause__, socket.gaierror) else error
         status('failed',code=str(error) if isinstance(error,Refused) else type(error).__name__,errno=getattr(cause,'errno',None),failed_phase=STATE.get('failure_stage',STATE.get('stage')),
                server_code=STATE.get('server_code'), server_words=STATE.get('server_words'))

@@ -2,7 +2,6 @@
 import asyncio
 import os
 import socket
-import fcntl
 import ipaddress
 import json
 import re
@@ -15,8 +14,11 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sites import system_hosts, validate, allowed_tcp
 from policy_control import bind_control, HTTP_CONTROL, SOCKS_CONTROL
+import oslayer
 
-DATA = Path.home() / 'Library/Application Support/Corporate VPN Router'
+SYSTEM = oslayer.current()
+WINDOWS = SYSTEM.name == 'windows'
+DATA = SYSTEM.data_dir if WINDOWS else Path.home() / 'Library/Application Support/Corporate VPN Router'
 ADDRESS = '127.0.0.1'
 PORT = 1091
 LIMIT = 65536
@@ -48,6 +50,9 @@ def is_work(cfg, host):
 
 
 async def worker_identity():
+    if WINDOWS:
+        from http_router_windows import worker_identity as windows_identity
+        return await windows_identity()
     reader, writer = await asyncio.open_unix_connection(SOCKS_CONTROL)
     try:
         writer.write(b'P')
@@ -146,13 +151,16 @@ class Router:
         if command != b'S':
             writer.close()
             return
+        writer.write(b"1" if await self.barrier() else b"0")
+        writer.close()
+
+    async def barrier(self):
         stale = self.refresh()
         # A watcher may have initiated cancellation just before this barrier.
         stale.extend(t for t in self.clients if t.cancelling() and t not in stale)
         if stale:
             await asyncio.gather(*stale, return_exceptions=True)
-        writer.write(b"1" if self.config else b"0")
-        writer.close()
+        return bool(self.config)
 
     async def watch(self):
         while True:
@@ -315,6 +323,7 @@ def launchd_listener():
 
 
 async def main(launchd=False):
+    import fcntl
     os.umask(0o077)
     os.chdir(DATA)
     lock = open('http-router.lock','a')
@@ -326,6 +335,11 @@ async def main(launchd=False):
     control = await asyncio.start_unix_server(router.confirm, sock=bind_control(HTTP_CONTROL))
     async with server, control:
         await asyncio.gather(router.watch(), server.serve_forever(), control.serve_forever())
+
+
+if __name__ == '__main__' and WINDOWS:
+    from http_router_windows import main as main_windows
+    sys.exit(asyncio.run(main_windows(Router, DATA, ADDRESS, PORT, LIMIT), loop_factory=SYSTEM.event_loop_factory()))
 
 
 if __name__ == '__main__':

@@ -20,7 +20,23 @@ ike ipsec identity challenge fingerprint fingerprints negotiation negotiate payl
 """.split())
 
 
-def diagnostic_words(value):
+# Why a gateway refuses a sign-in. Only these words of its message are kept.
+AUTHENTICATION_WORDS = DISCONNECT_WORDS | frozenset("""
+wrong name password passwords username credentials credential account accounts locked lock
+blocked suspended otp passcode pin sms radius indeed factor first second next again try
+attempts attempt reset change new must enter unknown missing authenticate authenticated or
+""".split())
+
+# The IPsec bridge's own error words (IKE, ESP, packet socket, Office Mode), so the
+# Windows engine.log says at which step the bridge stopped.
+IPSEC_WORDS = AUTHENTICATION_WORDS | frozenset("""
+ike ikev1 isakmp esp phase sa proposal nat natt udp tcp tcpt packet packets socket loopback
+dns corporate handshake signature chain verification verify response payload unexpected
+received decrypt encrypt notify notification input output oversized parent probe keepalive
+dead peer lifeline taken be address identity pinned ccc rekey expired lost reply message
+""".split())
+
+def diagnostic_words(value, allowed=DISCONNECT_WORDS):
     if not isinstance(value, str):
         return []
     # Tokens have to be standalone words. Embedded names, IDs, domains and
@@ -28,7 +44,7 @@ def diagnostic_words(value):
     words = []
     for token in value.lower().split()[:100]:
         token = token.strip('.,;:!?"()')
-        if token in DISCONNECT_WORDS:
+        if token in allowed:
             words.append(token)
     return words[:40]
 

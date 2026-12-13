@@ -80,6 +80,11 @@ from report_terms import write_terms
 write_terms(ROOT,res/'ReportTerms.json')
 for name in ['trust.py','session.py','official_handoff.py','tls_policy.py','connection_resilience.py','browser_auth.py','sites.py','horizon_routes.py','proxy_supervisor.py','support_report.py','checkpoint_sync.py','checkpoint_diagnostic.py','http_router.py','gateway_disconnect.py','ipsec_session.py']:
  shutil.copy2(ROOT/'Backend'/name,res/'Engine'/name)
+# The engine scripts above import the platform layer and the sign-in and engine logs.
+# A base app from an earlier release has none of them; Windows-only files stay out.
+shutil.copytree(ROOT/'Backend/oslayer',res/'Engine/oslayer',dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','windows.py'))
+for name in ['engine_log.py','sign_in_log.py']:
+ shutil.copy2(ROOT/'Backend'/name,res/'Engine'/name)
 (res/'Connected.mp3').unlink(missing_ok=True)
 shutil.copy2(ROOT/'ThirdParty/cpyvpn/auth.py',res/'Engine/cpyvpn/auth.py')
 # Never silently inherit a test transport in a later normal build.
