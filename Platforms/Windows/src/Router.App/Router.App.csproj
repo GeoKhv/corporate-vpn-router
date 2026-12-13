@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>DpiUnawareGdiScaled</ApplicationHighDpiMode>
+    <AssemblyName>Router</AssemblyName>
+    <RootNamespace>Router.App</RootNamespace>
+    <ApplicationIcon>Router.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Router.App.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Router.ico" LogicalName="Router.App.Router.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Router.Core\Router.Core.csproj" />
+    <ProjectReference Include="..\Router.Windows\Router.Windows.csproj" />
+  </ItemGroup>
+</Project>

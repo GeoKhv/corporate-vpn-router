@@ -1,0 +1,66 @@
+name: IPsec bridge for Windows
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Source of the macOS bridge (published release archive, hash from docs/releases/0.3.19.json)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipsec-download"
+          gh release download v0.3.19-ipsec-test -R GeoKhv/corporate-vpn-router \
+            -p 'Corporate-VPN-Router-0.3.19-IPsec-source.zip' -D "$RUNNER_TEMP/ipsec-download"
+      - name: Assemble the workspace with the current bridge files
+        run: python -B scripts/assemble-ipsec-source.py "$RUNNER_TEMP/ipsec-download/Corporate-VPN-Router-0.3.19-IPsec-source.zip" "$RUNNER_TEMP/ipsec-src"
+      - name: Rust and the OpenSSL build tools (Strawberry Perl, NASM)
+        run: |
+          rustup show
+          rustup target add x86_64-pc-windows-msvc
+          choco install nasm strawberryperl --no-progress -y > /dev/null
+          ls /c/Strawberry/perl/bin/perl.exe
+          # Windows-form paths: GITHUB_PATH is read by the runner, not by bash.
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          # openssl-src runs $PERL; Git Bash's own perl lacks the modules OpenSSL needs.
+          echo 'PERL=C:\Strawberry\perl\bin\perl.exe' >> "$GITHUB_ENV"
+      - name: Build cvr-ipsec.exe
+        run: |
+          cd "$(cat "$RUNNER_TEMP/ipsec-src/WORKSPACE")"
+          which nasm; "$PERL" -v | sed -n 2p
+
+          set +e
+          cargo build --offline --locked --release -p cvr-ipsec --target x86_64-pc-windows-msvc 2>&1 | tee "$RUNNER_TEMP/ipsec-build.log"
+          status=${PIPESTATUS[0]}
+          echo "---- errors ----"
+          grep -E "^(error|warning: unused)" -A6 "$RUNNER_TEMP/ipsec-build.log" | head -400
+          exit $status
+      - name: The built bridge takes its handles and stops on its lifeline
+        run: |
+          exe="$(cat "$RUNNER_TEMP/ipsec-src/WORKSPACE")/target/x86_64-pc-windows-msvc/release/cvr-ipsec.exe"
+          ls -l "$exe"
+          CVR_IPSEC_EXE="$(cygpath -w "$exe")" python -B Tests/Windows/test_ipsec_windows.py -v
+          mkdir -p "$RUNNER_TEMP/ipsec-out" && cp "$exe" "$RUNNER_TEMP/ipsec-out/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cvr-ipsec-windows-x64
+          path: ${{ runner.temp }}/ipsec-out/cvr-ipsec.exe
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ipsec-build-log
+          path: ${{ runner.temp }}/ipsec-build.log
+          if-no-files-found: warn
