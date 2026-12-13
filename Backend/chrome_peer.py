@@ -7,6 +7,10 @@ import subprocess
 def signed_chrome_peer(port, expected_browser):
     # Called only for a browser request without a usable HTTPS Origin/Referer.
     # Resolve BOTH ends of the established socket, then verify the client code.
+    import oslayer
+    if oslayer.current().name == 'windows':
+        from chrome_peer_windows import signed_windows_peer
+        return signed_windows_peer(port, expected_browser)
     if not expected_browser or expected_browser.name != 'Google Chrome.app':
         return False
     peer = 'n127.0.0.1:%d->127.0.0.1:7779' % port

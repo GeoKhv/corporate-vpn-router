@@ -8,7 +8,10 @@ import shlex
 import socket
 import signal
 import subprocess
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: the Linux TUN device below is never used there
+    fcntl = None
 import ctypes
 import logging
 

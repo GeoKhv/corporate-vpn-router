@@ -23,6 +23,9 @@ def event(name, **fields):
         connection_trace.emit(name, **fields)
     except ImportError:
         pass
+    import sys
+    if 'engine_log' in sys.modules:
+        sys.modules['engine_log'].emit(name, **fields)
 
 
 def destination(address):
