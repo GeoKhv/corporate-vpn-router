@@ -216,12 +216,12 @@ async fn run() -> anyhow::Result<()> {
     )
     .await??;
     let task = tokio::spawn(async move { tunnel.run(command_rx, event_tx).await });
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut stop = stop_requested();
     let mut task = task;
     let outcome: anyhow::Result<()> = loop {
         tokio::select! {
          result=&mut task=>{break result?;},
-         _=term.recv()=>{let _=command_tx.send(TunnelCommand::Terminate(true)).await;break Ok(());},
+         _=stop.wait_for(|stopping| *stopping)=>{let _=command_tx.send(TunnelCommand::Terminate(true)).await;break Ok(());},
          event=event_rx.recv()=>{
           let event=event.context("Tunnel event pipe closed")?;
           if let TunnelEvent::Connected(info)=&event {emit(json!({"stage":"ipsec_connected","address":info.ip_address.addr().to_string(),"dns":info.dns_servers,"search_domains":info.search_domains.iter().map(|d| &d.name).collect::<Vec<_>>()}));}
@@ -236,24 +236,81 @@ async fn run() -> anyhow::Result<()> {
     drop(connector);
     outcome
 }
+/// The parent's stop request, seen by every waiter: SIGTERM on macOS; on Windows the
+/// parent's lifeline socket closing, which also happens when the parent is gone.
+fn stop_requested() -> tokio::sync::watch::Receiver<bool> {
+    static STOP: std::sync::OnceLock<tokio::sync::watch::Receiver<bool>> = std::sync::OnceLock::new();
+    STOP.get_or_init(|| {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let request = wait_for_stop();
+        tokio::spawn(async move {
+            request.await;
+            let _ = tx.send(true);
+            // Windows has no parent-watch thread: a bridge still blocked on a pipe read
+            // ends here, after the connected loop's bounded sign-out has had its time.
+            #[cfg(windows)]
+            {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                std::process::exit(0);
+            }
+        });
+        rx
+    })
+    .clone()
+}
+#[cfg(unix)]
+fn wait_for_stop() -> impl std::future::Future<Output = ()> + Send + 'static {
+    // Registered now, before the parent can send SIGTERM.
+    let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    async move {
+        match term {
+            Ok(mut term) => {
+                term.recv().await;
+            }
+            Err(_) => std::process::exit(2),
+        }
+    }
+}
+#[cfg(windows)]
+fn wait_for_stop() -> impl std::future::Future<Output = ()> + Send + 'static {
+    use tokio::io::AsyncReadExt;
+    // Router passes one end of a connected socket pair; it never writes to it.
+    let lifeline = snxcore::platform::bridge_lifeline()
+        .and_then(|socket| Ok(tokio::net::TcpStream::from_std(socket)?));
+    let mut lifeline = match lifeline {
+        Ok(socket) => socket,
+        Err(e) => {
+            emit(json!({"stage":"failed","code":"IPSEC_FAILED","detail":format!("lifeline socket: {e}")}));
+            std::process::exit(2)
+        }
+    };
+    async move {
+        let mut byte = [0u8; 1];
+        let _ = lifeline.read(&mut byte).await;
+    }
+}
 #[tokio::main]
 async fn main() {
     // Do not install a tracing subscriber: upstream debug output includes authentication material.
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    let mut stop = stop_requested();
     // Parent loss must also stop a bridge currently waiting on a password pipe.
-    let parent = snxcore::platform::bridge_parent_id();
-    if parent <= 1 {
-        std::process::exit(2);
-    }
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(250));
-            if snxcore::platform::bridge_parent_id() != parent {
-                std::process::exit(2);
-            }
+    // On Windows the lifeline above ends at parent loss, and a Job Object ends this process with it.
+    #[cfg(unix)]
+    {
+        let parent = snxcore::platform::bridge_parent_id();
+        if parent <= 1 {
+            std::process::exit(2);
         }
-    });
-    let result = tokio::select! {r=run()=>Some(r),_=term.recv()=>None};
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                if snxcore::platform::bridge_parent_id() != parent {
+                    std::process::exit(2);
+                }
+            }
+        });
+    }
+    let result = tokio::select! {r=run()=>Some(r),_=stop.wait_for(|stopping| *stopping)=>None};
     // No stdout lock on cancellation: a blocking RPC reader may own that lock.
     let Some(result) = result else { std::process::exit(0) };
     match result {

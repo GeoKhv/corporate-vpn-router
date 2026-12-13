@@ -8,6 +8,8 @@ SOCKS_CONTROL = 'socks-worker.sock'
 
 
 def bind_control(name):
+    # macOS only: http_router serves this socket with asyncio. The SOCKS worker
+    # uses oslayer.System.control_server, which also exists on Windows.
     # The service lifetime lock must already be held. Relative addresses fit sun_path
     # even when the user's home path is long.
     Path(name).unlink(missing_ok=True)
@@ -19,14 +21,14 @@ def bind_control(name):
 
 
 def synchronize(name, required=False):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(6)
-        try:
-            client.connect(name)
-        except (ConnectionRefusedError, FileNotFoundError):
-            if required:
-                raise
-            return
+    import oslayer
+    try:
+        client = oslayer.current().control_client(name, 6)
+    except (ConnectionRefusedError, FileNotFoundError):
+        if required:
+            raise
+        return
+    with client:
         client.sendall(b'S')
         if client.recv(1) != b'1':
             raise OSError('policy reload failed')

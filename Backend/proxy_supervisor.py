@@ -4,25 +4,26 @@ import json
 import os
 from pathlib import Path
 import select
-import signal
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from policy_control import bind_control, SOCKS_CONTROL
+from policy_control import SOCKS_CONTROL
 from sites import approved, gate
 from horizon_routes import saved_brokers
+import engine_log
+import oslayer
 
 
 def main():
-    lifetime_fd = int(sys.argv[1])
-    packet_fd = int(os.environ['VPNFD'])
+    system = oslayer.current()
+    lifetime = system.adopt_lifeline(int(sys.argv[1]))
+    packet = system.adopt_packet_end(int(os.environ['VPNFD']))
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 1090
     if port in (1088, 1089):
         raise RuntimeError('PROTECTED_PORT')
-    data = Path.home() / 'Library/Application Support/Corporate VPN Router'
-    os.chdir(data)
+    os.chdir(system.data_dir)
     policy = Path('work-sites.json')
     child = None
     current = None
@@ -51,7 +52,9 @@ def main():
             if snapshot == previous_bytes and child is not None:
                 return True
             cfg = json.loads(content)
-            if cfg.get('version') == 2 or approved_status is not None:
+            # Windows has no privileged route helper: there is no system route to approve,
+            # and the ocproxy gate below is the whole enforcement of the TCP rules.
+            if system.name != 'windows' and (cfg.get('version') == 2 or approved_status is not None):
                 if approved_status is None:
                     result = subprocess.run([ROOT.parent/'RouteHelper/RouteClient'],
                         input=b'{"op":"status"}\n', capture_output=True, timeout=5, check=True)
@@ -60,16 +63,19 @@ def main():
                     raise ValueError('Unapproved TCP rules')
             new = gate(cfg, os.environ.get('CVR_RDP_HOST'))
             previous_bytes = snapshot
-        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
+            if current is not None or child is None:
+                engine_log.emit('socks_policy_refused', error=type(error).__name__, errno=getattr(error, 'errno', None),
+                                winerror=getattr(error, 'winerror', None), detail=str(error)[:120] if isinstance(error, ValueError) else None)
             stop_child()
             current = None
             return False
         if new != current:
             stop_child()
             env = dict(os.environ, CVR_DOMAINS=new[0], CVR_PORTS=new[1])
-            child = subprocess.Popen([ROOT/'ocproxy', '-D', '127.0.0.1:%d' % port],
-                                     pass_fds=(packet_fd,), env=env, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            child = system.spawn_worker([ROOT / ('ocproxy' + system.exe_suffix), '-D', '127.0.0.1:%d' % port],
+                                        env, (packet,), group=False)
+            engine_log.emit('socks_worker_started', pid=child.pid, port=port)
             current = new
         return True
 
@@ -78,28 +84,27 @@ def main():
         if child is None or child.poll() is not None:
             return b'0'
         if verified_pid != child.pid:
-            proc = subprocess.run(['/usr/sbin/lsof','-nP','-a','-p',str(child.pid),
-                                   '-iTCP@127.0.0.1:'+str(port),'-sTCP:LISTEN','-Fp'],
-                                  capture_output=True,timeout=3)
-            if [line for line in proc.stdout.splitlines() if line.startswith(b'p')] != [b'p'+str(child.pid).encode()]:
+            if system.listener_pids(port, child.pid, loopback_only=True, timeout=3) != [str(child.pid)]:
                 return b'0'
             verified_pid = child.pid
         return str(verified_pid).encode()
 
-    def stop(_signal, _frame):
+    def stop():
         raise SystemExit(0)
 
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGHUP, stop)
-    control = bind_control(SOCKS_CONTROL)
+    system.handle_stop_signals(stop)
+    control = system.control_server(SOCKS_CONTROL)
     try:
         while child is None or child.poll() is None:
             reload_policy()
-            ready, _, _ = select.select([lifetime_fd, control], [], [], .2)
-            if lifetime_fd in ready and not os.read(lifetime_fd, 1):
+            ready, _, _ = select.select([lifetime.fileno(), control.fileno()], [], [], .2)
+            if lifetime.fileno() in ready and lifetime.parent_gone():
                 break
-            if control in ready:
-                with control.accept()[0] as client:
+            if control.fileno() in ready:
+                client = control.accept()
+                if client is None:
+                    continue
+                with client:
                     try:
                         client.settimeout(.5)
                         command = client.recv(1)
@@ -110,11 +115,24 @@ def main():
                     except (OSError, subprocess.TimeoutExpired):
                         pass
     finally:
+        if child is not None and child.poll() is not None:
+            engine_log.emit('socks_worker_exited', pid=child.pid, code=child.returncode)
         control.close()
         stop_child()
-        os.close(lifetime_fd)
-        os.close(packet_fd)
+        lifetime.close()
+        system.close_inherited(packet)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        if oslayer.current().name == 'windows':
+            # engine.log is the Windows engine's journal; macOS keeps its own diagnostics.
+            engine_log.attach(oslayer.current().data_dir, 'socks')
+        main()
+    except BaseException as error:
+        if not isinstance(error, SystemExit):
+            import traceback
+            where = [f'{Path(f.filename).name}:{f.lineno}:{f.name}' for f in traceback.extract_tb(error.__traceback__)[-4:]]
+            engine_log.emit('socks_supervisor_failed', error=type(error).__name__, errno=getattr(error, 'errno', None),
+                            winerror=getattr(error, 'winerror', None), where=where)
+        raise

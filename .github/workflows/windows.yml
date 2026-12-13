@@ -1,0 +1,180 @@
+name: Windows
+
+on:
+  push:
+    paths: ['Backend/**', 'Tests/OSLayer/**', 'Platforms/Windows/**', 'ThirdParty/ocproxy*', 'ThirdParty/libevent*', 'scripts/build-ocproxy-windows.py', 'scripts/package-windows.py', 'ThirdParty/ipsec-bridge/**', 'scripts/assemble-ipsec-source.py', '.github/workflows/ipsec-windows.yml', 'Tests/Windows/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['Backend/**', 'Tests/OSLayer/**', 'Platforms/Windows/**', 'ThirdParty/ocproxy*', 'ThirdParty/libevent*', 'scripts/build-ocproxy-windows.py', 'scripts/package-windows.py', 'ThirdParty/ipsec-bridge/**', 'scripts/assemble-ipsec-source.py', '.github/workflows/ipsec-windows.yml', 'Tests/Windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+jobs:
+  oslayer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: OS layer contract tests
+        run: python -B Tests/OSLayer/test_oslayer.py -v
+      - name: Check Point trust source rules
+        run: python -B Tests/OSLayer/test_checkpoint_windows.py -v
+      - name: «Доступы» engine side
+        run: python -B Tests/Windows/test_rules_windows.py -v
+      - name: IPsec bridge glue (packet socket, lifeline, Job Object)
+        run: python -B Tests/Windows/test_ipsec_windows.py -v
+      - name: engine.log on a real network
+        run: python -B Tests/Windows/test_engine_log.py -v
+      - name: Sign-in log beside cpyvpn (shapes and the gateway's reason, no values)
+        run: python -B Tests/OSLayer/test_sign_in_log.py -v
+      - name: Engine modules import on Windows
+        working-directory: Backend
+        run: python -B -c "import oslayer, session, proxy_supervisor, policy_control, http_router, http_router_windows, rules_windows, checkpoint_sync, chrome_peer, chrome_peer_windows, ipsec_session, sign_in_log; print(oslayer.current().name)"
+
+  ocproxy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make patch mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
+      - name: Build ocproxy.exe
+        shell: msys2 {0}
+        run: python scripts/build-ocproxy-windows.py ocproxy.exe
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Packets cross the oslayer channel
+        env:
+          OCPROXY: ${{ github.workspace }}\ocproxy.exe
+        run: python -B Tests/OSLayer/test_ocproxy_packets.py -v
+      - name: The engine's SSL tunnel with the supervisor and ocproxy.exe
+        env:
+          OCPROXY: ${{ github.workspace }}\ocproxy.exe
+        run: python -B Tests/Windows/test_dataplane_windows.py -v
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ocproxy-windows-x64
+          path: ocproxy.exe
+
+  tray:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: Platforms/Windows/src
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build tray app
+        run: dotnet build Router.slnx -c Release
+      - name: Core tests
+        run: dotnet test Router.Core.Tests/Router.Core.Tests.csproj -c Release --no-build
+      - name: Window tests on the Windows desktop
+        env:
+          CVR_WINDOW_SHOTS: ${{ runner.temp }}/window-shots
+        run: dotnet test Router.App.Tests/Router.App.Tests.csproj -c Release --no-build
+      - name: Pictures of the window in each state
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-shots
+          path: ${{ runner.temp }}/window-shots
+          if-no-files-found: warn
+
+  ipsec:
+    uses: ./.github/workflows/ipsec-windows.yml
+
+  package:
+    needs: [ocproxy, tray, ipsec]
+    runs-on: windows-latest
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          name: ocproxy-windows-x64
+          path: native
+      - uses: actions/download-artifact@v8
+        with:
+          name: cvr-ipsec-windows-x64
+          path: native
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - name: Build app and installer
+        run: python -B scripts/package-windows.py native\ocproxy.exe dist --installer --ipsec native\cvr-ipsec.exe
+      - name: Packaged app works
+        run: python -B Tests/Windows/test_bundle.py "dist\Corporate VPN Router"
+      - name: Install, run and uninstall for this user
+        run: |
+          $setup = Get-ChildItem dist\CorporateVPNRouter-*-Setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Corporate VPN Router'
+          if (-not (Test-Path "$app\Router.exe")) { throw 'Router.exe not installed' }
+          if (-not (Test-Path "$app\Runtime\python.exe")) { throw 'runtime not installed' }
+          python -B Tests/Windows/test_bundle.py $app
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$app\Router.exe") { throw 'uninstall left Router.exe' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CorporateVPNRouter-windows-x64-setup
+          path: dist/CorporateVPNRouter-*-Setup.exe
+
+  walkthrough:
+    needs: [package]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          name: CorporateVPNRouter-windows-x64-setup
+          path: setup
+      # The release the user has installed now (0.2.12): the update is tested over it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: CorporateVPNRouter-windows-x64-setup
+          path: previous
+          run-id: 48885171621
+          github-token: ${{ github.token }}
+      - name: Screen of a laptop
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution: $_" }
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      - name: Tools that move the mouse and press keys
+        run: python -m pip install --disable-pip-version-check pywinauto pillow
+      - name: Router as a person uses it
+        run: |
+          $setup = Get-ChildItem setup\CorporateVPNRouter-*-Setup.exe | Select-Object -First 1
+          $previous = Get-ChildItem previous\CorporateVPNRouter-*-Setup.exe | Select-Object -First 1
+          python -B Tests/Windows/user_walkthrough.py $setup.FullName "${{ runner.temp }}\walkthrough\shots" $previous.FullName
+      - name: Pictures of every step
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: user-walkthrough
+          path: ${{ runner.temp }}/walkthrough/shots
+          if-no-files-found: warn

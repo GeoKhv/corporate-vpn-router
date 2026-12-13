@@ -38,7 +38,7 @@ class BridgeTests(unittest.TestCase):
     adapter.is_up=True
     def traffic():
      p=bytearray(28);p[0]=0x45;p[9]=17;p[12:16]=socket.inet_aton('192.0.2.8');p[16:20]=socket.inet_aton('192.0.2.53');p[22:24]=struct.pack('!H',53)
-     adapter.dev.peer.settimeout(4);adapter.dev.peer.send(p);received.append(adapter.dev.peer.recv(2048))
+     adapter.dev.channel._peer.settimeout(4);adapter.dev.channel._peer.send(p);received.append(adapter.dev.channel._peer.recv(2048))
     t=threading.Thread(target=traffic);t.start();workers.append(t)
    replies=iter(['fixture-otp','fixture-password'])
    utils=SimpleNamespace(do_ccc_request=lambda *a,**k:SimpleNamespace(serialize=lambda:'settings-response'))

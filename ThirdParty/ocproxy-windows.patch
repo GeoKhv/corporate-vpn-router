@@ -1,0 +1,397 @@
+diff -ruN a/contrib/ports/unix/include/arch/cc.h b/contrib/ports/unix/include/arch/cc.h
+--- a/contrib/ports/unix/include/arch/cc.h
++++ b/contrib/ports/unix/include/arch/cc.h
+@@ -52,7 +52,13 @@
+ typedef unsigned   int     u32_t;
+ typedef signed     int     s32_t;
+ 
++#ifdef _WIN32
++/* long is 32 bits on 64-bit Windows: keep whole pointers for alignment math. */
++#include <stdint.h>
++typedef uintptr_t mem_ptr_t;
++#else
+ typedef unsigned long mem_ptr_t;
++#endif
+ 
+ /* Define (sn)printf formatters for these lwIP types */
+ #define X8_F  "02x"
+@@ -64,7 +70,9 @@
+ #define X32_F "x"
+ 
+ /* If only we could use C99 and get %zu */
+-#if defined(__x86_64__)
++#if defined(_WIN64)
++#define SZT_F "llu"
++#elif defined(__x86_64__)
+ #define SZT_F "lu"
+ #else
+ #define SZT_F "u"
+@@ -72,7 +80,12 @@
+ 
+ /* Compiler hints for packing structures */
+ #define PACK_STRUCT_FIELD(x) x
++#ifdef _WIN32
++/* MinGW lays out structs the MSVC way unless told otherwise. */
++#define PACK_STRUCT_STRUCT __attribute__((packed, gcc_struct))
++#else
+ #define PACK_STRUCT_STRUCT __attribute__((packed))
++#endif
+ #define PACK_STRUCT_BEGIN
+ #define PACK_STRUCT_END
+ 
+diff -ruN a/contrib/ports/unix/include/arch/perf.h b/contrib/ports/unix/include/arch/perf.h
+--- a/contrib/ports/unix/include/arch/perf.h
++++ b/contrib/ports/unix/include/arch/perf.h
+@@ -32,7 +32,9 @@
+ #ifndef LWIP_ARCH_PERF_H
+ #define LWIP_ARCH_PERF_H
+ 
++#ifndef _WIN32
+ #include <sys/times.h>
++#endif
+ 
+ #ifdef PERF
+ #define PERF_START  { \
+@@ -56,7 +58,9 @@
+ 		unsigned long c2l, unsigned long c2h,
+ 		char *key);
+ 
++#ifndef _WIN32
+ void perf_print_times(struct tms *start, struct tms *end, char *key);
++#endif
+ 
+ void perf_init(char *fname);
+ 
+diff -ruN a/contrib/ports/unix/perf.c b/contrib/ports/unix/perf.c
+--- a/contrib/ports/unix/perf.c
++++ b/contrib/ports/unix/perf.c
+@@ -50,12 +50,14 @@
+   fflush(NULL);
+ }
+ 
++#ifndef _WIN32
+ void
+ perf_print_times(struct tms *start, struct tms *end, char *key)
+ {
+   fprintf(f, "%s: %lu\n", key, end->tms_stime - start->tms_stime);
+   fflush(NULL);  
+ }
++#endif
+ 
+ void
+ perf_init(char *fname)
+diff -ruN a/src/ocproxy.c b/src/ocproxy.c
+--- a/src/ocproxy.c
++++ b/src/ocproxy.c
+@@ -29,18 +29,24 @@
+ #define _GNU_SOURCE
+ 
+ #include <errno.h>
+-#include <fcntl.h>
+ #include <getopt.h>
+ #include <signal.h>
+ #include <stdarg.h>
+ #include <stddef.h>
++#include <stdint.h>
+ #include <string.h>
++#ifdef _WIN32
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#else
++#include <fcntl.h>
+ #include <unistd.h>
+ #include <arpa/inet.h>
+ #include <netinet/in.h>
+ #include <sys/socket.h>
+ #include <sys/time.h>
+ #include <sys/uio.h>
++#endif
+ 
+ #include <event2/event.h>
+ #include <event2/listener.h>
+@@ -57,6 +63,45 @@
+ #include "lwip/tcp_impl.h"
+ #include "netif/tcpdump.h"
+ 
++/*
++ * Corporate VPN Router, Windows: sockets are not file descriptors there.
++ * Every socket goes through these wrappers; on POSIX they are the original calls.
++ */
++#ifdef _WIN32
++#define ocp_read(fd, buf, len)	recv((fd), (char *)(buf), (int)(len), 0)
++#define ocp_write(fd, buf, len)	send((fd), (const char *)(buf), (int)(len), 0)
++#define ocp_close(fd)		closesocket(fd)
++/* The VPN peer is gone: the parent closed its end of the packet channel. */
++static int ocp_peer_gone(void)
++{
++	int e = WSAGetLastError();
++	return e == WSAECONNRESET || e == WSAECONNREFUSED || e == WSAENOTCONN ||
++	       e == WSAENOTSOCK || e == WSAESHUTDOWN;
++}
++static char *strsep(char **stringp, const char *delim)
++{
++	char *start = *stringp, *end;
++
++	if (!start)
++		return NULL;
++	end = start + strcspn(start, delim);
++	if (*end)
++		*end++ = 0;
++	else
++		end = NULL;
++	*stringp = end;
++	return start;
++}
++#else
++#define ocp_read(fd, buf, len)	read((fd), (buf), (len))
++#define ocp_write(fd, buf, len)	write((fd), (buf), (len))
++#define ocp_close(fd)		close(fd)
++static int ocp_peer_gone(void)
++{
++	return errno == ECONNREFUSED || errno == ENOTCONN;
++}
++#endif
++
+ enum {
+ 	STATE_NEW		= 0,
+ 	STATE_SOCKS_AUTH,
+@@ -101,7 +146,7 @@
+ 
+ struct ocp_sock {
+ 	/* general */
+-	int fd;
++	evutil_socket_t fd;
+ 	struct evconnlistener *listener;
+ 	struct event *ev;
+ 	struct tcp_pcb *tpcb;
+@@ -228,7 +273,7 @@
+ 	return val;
+ }
+ 
+-static struct ocp_sock *ocp_sock_new(int fd, event_callback_fn cb, int flags)
++static struct ocp_sock *ocp_sock_new(evutil_socket_t fd, event_callback_fn cb, int flags)
+ {
+ 	struct ocp_sock *s;
+ 
+@@ -264,7 +309,7 @@
+ 		s->state = STATE_DEAD;
+ 		return;
+ 	}
+-	close(s->fd);
++	ocp_close(s->fd);
+ 	if (s->tpcb) {
+ 		tcp_arg(s->tpcb, NULL);
+ 		tcp_close(s->tpcb);
+@@ -296,7 +341,7 @@
+ 		return;
+ 	}
+ 
+-	len = read(s->fd, s->sockbuf, try_len);
++	len = ocp_read(s->fd, s->sockbuf, try_len);
+ 	if (len <= 0) {
+ 		ocp_sock_del(s);
+ 		return;
+@@ -356,7 +401,7 @@
+ 	for (; p; p = p->next) {
+ 		int try_len = p->len - offset;
+ 
+-		wlen = write(s->fd, (char *)p->payload + offset, try_len);
++		wlen = ocp_write(s->fd, (char *)p->payload + offset, try_len);
+ 		offset = 0;
+ 
+ 		if (wlen < 0) {
+@@ -393,7 +438,7 @@
+ 		rsp.bnd_addr = htonl(s->tpcb->local_ip.addr);
+ 		rsp.bnd_port = htons(s->tpcb->local_port);
+ 	}
+-	if (write(s->fd, &rsp, sizeof(rsp)) != sizeof(rsp))
++	if (ocp_write(s->fd, &rsp, sizeof(rsp)) != sizeof(rsp))
+ 		rep = -1;
+ 
+ 	if (rep != 0)
+@@ -469,7 +514,7 @@
+ 		return;
+ 	}
+ 
+-	ret = read(s->fd, s->sockbuf + s->sock_pos, SOCKBUF_LEN - s->sock_pos);
++	ret = ocp_read(s->fd, s->sockbuf + s->sock_pos, SOCKBUF_LEN - s->sock_pos);
+ 	if (ret <= 0)
+ 		goto disconnect;
+ 	s->sock_pos += ret;
+@@ -485,7 +530,7 @@
+ 			goto req_more;
+ 
+ 		/* reply: SOCKS5, no auth needed */
+-		if (write(s->fd, "\x05\x00", 2) != 2)
++		if (ocp_write(s->fd, "\x05\x00", 2) != 2)
+ 			goto disconnect;
+ 
+ 		s->state = STATE_SOCKS_CMD;
+@@ -620,7 +665,7 @@
+ 		/* A resolve-only request never sends a TCP SYN. */
+         if (s->conn_type == CONN_TYPE_SOCKS && s->rport == 0) {
+             struct socks_reply reply = { SOCKS_VER, SOCKS_OK, 0, SOCKS_ATYP_IPV4, 0, 0 };
+-            (void)write(s->fd, &reply, sizeof(reply));
++            (void)ocp_write(s->fd, &reply, sizeof(reply));
+             ocp_sock_del(s);
+             return;
+         }
+@@ -740,10 +785,19 @@
+ 	ssize_t len;
+ 	struct pbuf *p;
+ 
+-	len = read(s->fd, s->sockbuf, SOCKBUF_LEN);
++	len = ocp_read(s->fd, s->sockbuf, SOCKBUF_LEN);
++#ifdef _WIN32
++	/* POSIX truncates an oversize datagram; Winsock reports it. Drop it. */
++	if (len < 0 && WSAGetLastError() == WSAEMSGSIZE) {
++		LINK_STATS_INC(link.lenerr);
++		event_add(s->ev, NULL);
++		return;
++	}
++#endif
+ 	if (len <= 0) {
+ 		/* This might never happen, because s->fd is a DGRAM socket */
+ 		vpn_conn_down();
++		return;
+ 	}
+ 	if ((p = pbuf_alloc(PBUF_RAW, len, PBUF_POOL)) != NULL) {
+ 		char *bufptr;
+@@ -774,7 +828,12 @@
+ 	struct ocp_sock *s = netif->state;
+ 	int i = 0, total = 0;
+ 	ssize_t ret;
++#ifdef _WIN32
++	WSABUF iov[MAX_IOVEC];
++	DWORD sent = 0;
++#else
+ 	struct iovec iov[MAX_IOVEC];
++#endif
+ 
+ 	if (tcpdump_enabled)
+ 		tcpdump(p);
+@@ -784,14 +843,24 @@
+ 			warn("%s: too many chunks, dropping packet\n", __func__);
+ 			return ERR_OK;
+ 		}
++#ifdef _WIN32
++		iov[i].buf = p->payload;
++		iov[i++].len = p->len;
++#else
+ 		iov[i].iov_base = p->payload;
+ 		iov[i++].iov_len = p->len;
++#endif
+ 		total += p->len;
+ 	}
+ 
++#ifdef _WIN32
++	/* One datagram gathered from all chunks, as writev() does. */
++	ret = WSASend(s->fd, iov, i, &sent, 0, NULL, NULL) == 0 ? (ssize_t)sent : -1;
++#else
+ 	ret = writev(s->fd, iov, i);
++#endif
+ 	if (ret < 0) {
+-		if (errno == ECONNREFUSED || errno == ENOTCONN)
++		if (ocp_peer_gone())
+ 			vpn_conn_down();
+ 		else
+ 			LINK_STATS_INC(link.drop);
+@@ -807,6 +876,7 @@
+  * Periodic tasks
+  **********************************************************************/
+ 
++#ifndef _WIN32
+ static void handle_sig(int sig)
+ {
+ 	if (sig == SIGHUP)
+@@ -814,6 +884,7 @@
+ 	else if (sig == SIGUSR1)
+ 		got_sigusr1 = 1;
+ }
++#endif
+ 
+ static void new_periodic_event(event_callback_fn cb, void *arg, int timeout_ms)
+ {
+@@ -840,14 +911,13 @@
+ 
+ static void cb_housekeeping(evutil_socket_t fd, short what, void *ctx)
+ {
+-	int *vpnfd = ctx;
++	evutil_socket_t *vpnfd = ctx;
+ 
+ 	/*
+ 	 * OpenConnect will ignore 0-byte datagrams if it's alive, but
+ 	 * we'll get ECONNREFUSED if the peer has died.
+ 	 */
+-	if (write(*vpnfd, vpnfd, 0) < 0 &&
+-	    (errno == ECONNREFUSED || errno == ENOTCONN))
++	if (ocp_write(*vpnfd, vpnfd, 0) < 0 && ocp_peer_gone())
+ 		vpn_conn_down();
+ 	else if (got_sighup)
+ 		vpn_conn_down();
+@@ -893,7 +963,7 @@
+ 			 * TODO: support IPv6 and multiple listening sockets
+ 			 * per hostname
+ 			 */
+-			if (!inet_aton(s->bind_addr, &sock.sin_addr))
++			if (evutil_inet_pton(AF_INET, s->bind_addr, &sock.sin_addr) != 1)
+ 				die("can't parse IP: '%s'\n", s->bind_addr);
+ 
+ 		} else {
+@@ -985,7 +1055,8 @@
+ 
+ int main(int argc, char **argv)
+ {
+-	int opt, i, vpnfd;
++	int opt, i;
++	evutil_socket_t vpnfd;
+ 	char *str;
+ 	char *ip_str, *mtu_str, *dns_str;
+ 	ip_addr_t ip, netmask, gw, dns;
+@@ -1005,7 +1076,27 @@
+ 	str = getenv("VPNFD");
+ 	if (!str)
+ 		die("VPNFD is not set, aborting\n");
++#ifdef _WIN32
++	{
++		/* A Winsock handle inherited from the supervisor, see oslayer/windows.py. */
++		char *end;
++		unsigned long long handle = strtoull(str, &end, 10);
++		WSADATA wsa;
++		int type;
++		int size = sizeof(type);
++
++		if (!*str || *end || handle == 0 || handle == (unsigned long long)INVALID_SOCKET)
++			die("invalid VPNFD: '%s'\n", str);
++		if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
++			die("can't initialize Winsock\n");
++		vpnfd = (evutil_socket_t)handle;
++		if (getsockopt(vpnfd, SOL_SOCKET, SO_TYPE, (char *)&type, &size) != 0 ||
++		    type != SOCK_DGRAM)
++			die("VPNFD is not an inherited datagram socket\n");
++	}
++#else
+ 	vpnfd = ocp_atoi(str);
++#endif
+ 
+ 	/* try to set the IP configuration from the environment, first */
+ 	ip_str = getenv("INTERNAL_IP4_ADDRESS");
+@@ -1070,12 +1161,18 @@
+ 	if (!ipaddr_aton(ip_str, &ip))
+ 		die("Invalid IP address: '%s'\n", ip_str);
+ 
++#ifdef _WIN32
++	/* No SIGHUP, SIGUSR1 or SIGPIPE: the supervisor ends this process with its job. */
++	setvbuf(stdout, NULL, _IONBF, 0);
++	setvbuf(stderr, NULL, _IONBF, 0);
++#else
+ 	/* Debugging help. */
+ 	signal(SIGHUP, handle_sig);
+ 	signal(SIGUSR1, handle_sig);
+ 	signal(SIGPIPE, SIG_IGN);
+ 	setlinebuf(stdout);
+ 	setlinebuf(stderr);
++#endif
+ 
+ 	/* Set up lwIP interface */
+ 	s = ocp_sock_new(vpnfd, lwip_data_cb, FL_ACTIVATE | FL_DIE_ON_ERROR);
