@@ -78,7 +78,7 @@ run('swiftc','-D','CVR_MENU_BETA','-D','CVR_DEMO_SINGLE','-D','CVR_SELECTIVE_TUN
 assert (ROOT/'Backend/connection_trace.py').read_bytes()==(res/'Engine/connection_trace.py').read_bytes()
 from report_terms import write_terms
 write_terms(ROOT,res/'ReportTerms.json')
-for name in ['trust.py','session.py','official_handoff.py','tls_policy.py','connection_resilience.py','browser_auth.py','sites.py','horizon_routes.py','proxy_supervisor.py','support_report.py','checkpoint_sync.py','checkpoint_diagnostic.py','http_router.py','gateway_disconnect.py','ipsec_session.py']:
+for name in ['trust.py','session.py','official_handoff.py','tls_policy.py','connection_resilience.py','browser_auth.py','chrome_peer.py','sites.py','horizon_routes.py','proxy_supervisor.py','support_report.py','checkpoint_sync.py','checkpoint_diagnostic.py','http_router.py','gateway_disconnect.py','ipsec_session.py']:
  shutil.copy2(ROOT/'Backend'/name,res/'Engine'/name)
 (res/'Connected.mp3').unlink(missing_ok=True)
 shutil.copy2(ROOT/'ThirdParty/cpyvpn/auth.py',res/'Engine/cpyvpn/auth.py')
