@@ -7,7 +7,7 @@ res="$app/Contents/Resources"
 py="$res/Runtime/bin/python3.13"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for f in session.py ipsec_session.py; do cmp "Backend/$f" "$res/Engine/$f"; done
+for f in session.py ipsec_session.py browser_auth.py chrome_peer.py; do cmp "Backend/$f" "$res/Engine/$f"; done
 cmp ThirdParty/cpyvpn/auth.py "$res/Engine/cpyvpn/auth.py"
 "$py" -I -B Tests/Selective/test_factors.py "$res/Engine" "$tmp/ccc.json"
 "$py" -I -B Tests/browser_flow.py "$res/Engine"

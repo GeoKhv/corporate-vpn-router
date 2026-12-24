@@ -43,7 +43,7 @@ python3 scripts/report_terms.py "$APP/Contents/Resources/ReportTerms.json"
 cp "scripts/Check Check Point.command" "$APP/Contents/Resources/"
 cp Backend/trust.py "$APP/Contents/Resources/Engine/trust.py"
 cp Backend/session.py "$APP/Contents/Resources/Engine/session.py"
-cp Backend/{tls_policy,connection_resilience,connection_trace}.py "$APP/Contents/Resources/Engine/"
+cp Backend/{tls_policy,connection_resilience,connection_trace,browser_auth,chrome_peer}.py "$APP/Contents/Resources/Engine/"
 cp "$PWD/.private/alpha5-evidence/ApprovedGateway.json" "$APP/Contents/Resources/ApprovedGateway.json"
 python3 - "$PWD/.private/alpha5-evidence/certificates" "$APP/Contents/Resources" <<'PYCA'
 import hashlib,json,shutil,sys

@@ -1178,7 +1178,7 @@ final class BetaMenu: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             note = browserMode ? "Готовим вход в браузере." : "Введите данные, которые запросит Check Point, в этом окне."
         case "browser_preflight": note = "Браузер проверил доступ к обработчику возврата."
         case "browser_host_refused": note = "Запрос пришёл с неверным именем локального обработчика."
-        case "browser_peer_refused": note = "У запроса нет подтверждённого источника или подписи основного Chrome."
+        case "browser_peer_refused": note = "Не удалось проверить ответ браузера. Попробуйте другой браузер по умолчанию или выберите «Код + пароль»."
         case "browser_origin_refused": note = "Обработчик отклонил источник браузерного ответа."
         case "browser_format_refused": note = "Обработчик отклонил формат браузерного ответа."
         case "browser_returned":
